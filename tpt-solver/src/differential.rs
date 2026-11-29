@@ -935,7 +935,14 @@ fn ax_witness_oracle(seed: u64, cases: u32) {
                 _ => ArrAssertion::ArraysDistinct(arr(&mut rng), arr(&mut rng)),
             });
         }
-        let (claim, _verdict) = solve_and_check_arrays(navars, nevars, &assertions, 200_000);
+        let (claim, verdict) = solve_and_check_arrays(navars, nevars, &assertions, 200_000);
+        if claim != SolveResult::Unknown {
+            assert!(
+                verdict.is_accept(),
+                "case {case}: claim {claim:?} not accepted: {verdict:?}
+{assertions:?}"
+            );
+        }
         if claim == SolveResult::Unsat {
             unsat_checked += 1;
             if let Some(model) = find_small_witness(navars, nevars, &assertions) {
@@ -946,7 +953,10 @@ fn ax_witness_oracle(seed: u64, cases: u32) {
             }
         }
     }
-    assert!(unsat_checked > cases / 20, "too few UNSAT claims to test: {unsat_checked}");
+    assert!(
+        unsat_checked > cases / 20,
+        "too few UNSAT claims to test: {unsat_checked}"
+    );
 
     fn find_small_witness(
         navars: u32,
@@ -989,4 +999,104 @@ fn ax_witness_oracle(seed: u64, cases: u32) {
         }
         None
     }
+}
+
+/// Brute-force soundness oracle for QF_BV. Whenever the engine claims UNSAT, no
+/// assignment over the (small) widths may satisfy the assertions. Each witness is
+/// checked by the trusted checker's evaluator, not the engine's. This covers the
+/// bit-blaster, whose encoding the LRAT proof does not re-derive. Widths 1..=4,
+/// at most three variables, so each problem has at most 2^12 assignments.
+#[test]
+fn bv_unsat_claims_have_no_small_witness() {
+    bv_witness_oracle(0xb17_0c1e, 300);
+}
+
+/// Long run: `cargo test --release -- --ignored bv_unsat_witness_long`.
+#[test]
+#[ignore = "long-running soundness sweep"]
+fn bv_unsat_witness_long() {
+    bv_witness_oracle(0x10b_7ac3, 20_000);
+}
+
+fn bv_witness_oracle(seed: u64, cases: u32) {
+    use tpt_solver_check::bv::check_bv_model;
+    use tpt_solver_core::bv::BvModel;
+
+    let mut rng = Lcg(seed);
+    let mut unsat_checked = 0u32;
+    for case in 0..cases {
+        let width = 1 + rng.below(4) as u8;
+        let vars = 1 + rng.below(3);
+        let mut assertions = Vec::new();
+        for _ in 0..(1 + rng.below(2)) {
+            let t1 = gen_bv_term(&mut rng, vars, width, 2);
+            let t2 = gen_bv_term(&mut rng, vars, width, 2);
+            assertions.push(match rng.below(3) {
+                0 => BvAssertion::Eq(t1, t2),
+                1 => BvAssertion::Ult(t1, t2),
+                _ => BvAssertion::Slt(t1, t2),
+            });
+        }
+        let (claim, verdict) = solve_and_check_bv(vars, &assertions, 10_000_000);
+        if claim != SolveResult::Unknown {
+            // Every decided answer must be accepted by the trusted kernel: a wrong
+            // SAT model is caught here even though the oracle below only refutes UNSAT.
+            assert!(
+                verdict.is_accept(),
+                "case {case}: claim {claim:?} not accepted: {verdict:?}
+{assertions:?}"
+            );
+        }
+        if claim != SolveResult::Unsat {
+            continue;
+        }
+        unsat_checked += 1;
+        let total = 1u64 << (u64::from(width) * u64::from(vars));
+        for code in 0..total {
+            let values: Vec<u128> = (0..vars)
+                .map(|i| {
+                    u128::from((code >> (u64::from(width) * u64::from(i))) & ((1 << width) - 1))
+                })
+                .collect();
+            let model = BvModel { values };
+            if check_bv_model(&assertions, &model, vars).is_accept() {
+                panic!("case {case}: UNSAT claimed, but {model:?} satisfies {assertions:?}");
+            }
+        }
+    }
+    assert!(
+        unsat_checked > cases / 20,
+        "too few UNSAT claims to test: {unsat_checked}"
+    );
+}
+
+/// Regression: the blaster emits clauses with repeated and tautological literals,
+/// and the checker's RUP step used to refuse a valid learned unit on this UNSAT
+/// problem (found by the BV witness oracle). The kernel must accept the proof.
+#[test]
+fn bv_unsat_proof_with_repeated_literals_is_accepted() {
+    let v = || BvTerm::var(0, 2).expect("width 2");
+    let a1 = BvAssertion::ult(
+        BvTerm::sub(BvTerm::not(v()).unwrap(), v()).unwrap(),
+        BvTerm::extract(
+            BvTerm::concat(v(), BvTerm::xor(v(), v()).unwrap()).unwrap(),
+            1,
+            0,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let a2 = BvAssertion::slt(
+        BvTerm::extract(
+            BvTerm::concat(v(), BvTerm::and(v(), v()).unwrap()).unwrap(),
+            1,
+            0,
+        )
+        .unwrap(),
+        BvTerm::xor(v(), BvTerm::sub(v(), v()).unwrap()).unwrap(),
+    )
+    .unwrap();
+    let (claim, verdict) = solve_and_check_bv(1, &[a1, a2], 10_000_000);
+    assert_eq!(claim, SolveResult::Unsat);
+    assert!(verdict.is_accept(), "kernel refused the proof: {verdict:?}");
 }

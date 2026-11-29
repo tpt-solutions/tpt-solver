@@ -437,13 +437,24 @@ the Z3 differential caught and the existing checks did not.
       brute-force oracle over a small universe, independent of Z3. It refutes any
       UNSAT claim that a witness contradicts. It catches the old bug on case 8 with
       the pre-fix engine.
-- [ ] Run `ax_unsat_witness_long` (ignored, 20 000 cases) in release mode on
-      the nightly job; wire it into `.github/workflows/nightly.yml` (that file has
+- [x] Ran `ax_unsat_witness_long` (ignored, 20 000 cases) in release mode: passed,
+      391 s. Still open: wire it into `.github/workflows/nightly.yml` (that file has
       unrelated uncommitted edits, so do it in its own commit).
-- [ ] Brute-force witness oracle for QF_BV: small widths (2–3 bits), enumerate
-      assignments, and check every UNSAT claim. The bit-blaster in `tpt-solver-core`
-      has no independent check beyond the LRAT proof, so it is the next place a
-      walk-style bug could hide.
+- [x] Brute-force witness oracle for QF_BV: `bv_unsat_claims_have_no_small_witness`
+      (widths 1–4, up to three variables) and the ignored 20 000-case
+      `bv_unsat_witness_long`. Both also require every decided verdict to be
+      kernel-accepted. The oracle caught a real bug (below). A deliberately broken
+      `ult_lit` in the blaster was caught by the kernel-acceptance check, not by the
+      witness check.
+- [x] Checker bug found by the BV oracle: `check_rup` (`tpt-solver-check/src/lrat.rs`)
+      treated a repeated literal in a clause as two open literals, and a tautology as
+      a unit, so it refused a valid learned unit on an UNSAT BV problem. The blaster
+      emits such clauses. Fixed, with two unit tests and the permanent regression
+      `bv_unsat_proof_with_repeated_literals_is_accepted`. The bug only made the
+      checker too strict (no wrong acceptance), but a false Reject looks like an
+      engine bug, so it mattered.
+- [ ] The CNF path also reported `checker: inconclusive` on the same CNF before the
+      fix. Confirm that was this bug and not a separate one.
 - [ ] Brute-force oracle for QF_LRA is not meaningful on rationals. Rely on Farkas
       checking plus the model check, and add a Z3 differential with more seeds.
 
@@ -456,9 +467,10 @@ the Z3 differential caught and the existing checks did not.
 - [x] `tpt-solver-check/src/array.rs`: every rule re-reviewed. Only the store-walk
       rule assumed an unestablished precondition; the other three rules compare
       entailed equalities.
-- [ ] Repeat the full line-by-line audit of `tpt-solver-check` on the BV blaster
-      side (`tpt-solver-core/src/bv.rs`) and the LRAT checker, since the Phase 5
-      audit note predates this bug.
+- [~] Audit of the LRAT/RUP checker: `check_rup` reviewed; the repeated-literal
+      bug is fixed. Still open: the full line-by-line audit of the BV blaster
+      (`tpt-solver-core/src/bv.rs`) and of the rest of `lrat.rs` (`check_proof`).
+      The oracle covers the blaster only at small widths.
 - [ ] Change the Phase 5 audit note to say it predates the QF_AX fix.
 
 ### 9c — Array decidability (design first, no code yet)

@@ -120,16 +120,28 @@ pub fn check_rup(database: &[Vec<Lit<()>>], derived: &[Lit<()>], var_count: u32)
                     }
                     LitState::False => false_count += 1,
                     LitState::Unassigned => {
-                        if unassigned.is_some() {
-                            unassigned = None;
-                            break;
-                        }
                         let desired = if lit.is_positive() {
                             LitState::True
                         } else {
                             LitState::False
                         };
-                        unassigned = Some((idx, desired));
+                        match unassigned {
+                            // A repeated copy of the same literal is still one open
+                            // literal: it must not block propagation.
+                            Some((prev, want)) if prev == idx && want == desired => {}
+                            // The opposite literal on the same variable makes the
+                            // clause a tautology, which no assignment falsifies.
+                            Some((prev, _)) if prev == idx => {
+                                unassigned = None;
+                                break;
+                            }
+                            // Two distinct open literals: nothing to propagate yet.
+                            Some(_) => {
+                                unassigned = None;
+                                break;
+                            }
+                            None => unassigned = Some((idx, desired)),
+                        }
                     }
                 }
             }
@@ -250,5 +262,40 @@ mod tests {
             hints: vec![],
         }]);
         assert_eq!(check_proof(&[], &proof, 1), Outcome::Reject);
+    }
+
+    #[test]
+    fn rup_clause_with_repeated_literal_still_propagates() {
+        // (x1 v x1 v x2), (!x1 v x3), (!x1 v !x3). With !x2 assumed, the repeated x1
+        // is one open literal, so x1 is forced true; then x3 and !x3 clash. No other
+        // clause forces x1, so the conflict needs the repeated-literal propagation.
+        let db = vec![
+            vec![
+                Lit::new(var(1), true),
+                Lit::new(var(1), true),
+                Lit::new(var(2), true),
+            ],
+            vec![Lit::new(var(1), false), Lit::new(var(3), true)],
+            vec![Lit::new(var(1), false), Lit::new(var(3), false)],
+        ];
+        assert_eq!(
+            check_rup(&db, &[Lit::new(var(2), true)], 3),
+            Outcome::Accept
+        );
+    }
+
+    #[test]
+    fn rup_tautological_clause_forces_nothing() {
+        // (x1 v !x1 v x2) is always satisfied, so (!x2) does not make it a unit and
+        // the empty clause is not RUP.
+        let db = vec![
+            vec![
+                Lit::new(var(1), true),
+                Lit::new(var(1), false),
+                Lit::new(var(2), true),
+            ],
+            vec![Lit::new(var(2), false)],
+        ];
+        assert_eq!(check_rup(&db, &[], 2), Outcome::Reject);
     }
 }
