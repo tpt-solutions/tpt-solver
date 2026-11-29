@@ -49,6 +49,8 @@ fn eval(term: &BvTerm, env: &[u128], d: u32) -> Option<u128> {
                 BvBinOp::Add => Some(l.wrapping_add(r) & mask(w)),
                 BvBinOp::Sub => Some(l.wrapping_sub(r) & mask(w)),
                 BvBinOp::Mul => Some(l.wrapping_mul(r) & mask(w)),
+                BvBinOp::Udiv => Some(if r == 0 { mask(w) } else { l / r }),
+                BvBinOp::Urem => Some(if r == 0 { l } else { l % r }),
             }
         }
         BvTerm::Shift { left, arg, amount } => {
@@ -84,6 +86,17 @@ fn holds(a: &BvAssertion, values: &[u128]) -> Option<bool> {
     match a {
         BvAssertion::Eq(l, r) => Some(eval(l, values, 0)? == eval(r, values, 0)?),
         BvAssertion::Ult(l, r) => Some(eval(l, values, 0)? < eval(r, values, 0)?),
+        BvAssertion::Slt(l, r) => {
+            let w = u32::from(l.width());
+            let signed = |raw: u128| -> i128 {
+                if w == 0 || w >= 128 || raw >> (w - 1) & 1 == 0 {
+                    raw as i128
+                } else {
+                    raw as i128 - (1i128 << w)
+                }
+            };
+            Some(signed(eval(l, values, 0)?) < signed(eval(r, values, 0)?))
+        }
     }
 }
 
