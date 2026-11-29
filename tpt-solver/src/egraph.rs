@@ -578,6 +578,9 @@ fn add_term(eg: &mut EGraph, term: &Term) -> Result<Id, SmtError> {
             | Op::BvShl
             | Op::BvLShr
             | Op::BvUlt
+            | Op::BvSlt
+            | Op::BvUdiv
+            | Op::BvUrem
             | Op::Concat
             | Op::Select
             | Op::Store,

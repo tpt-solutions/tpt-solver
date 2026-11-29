@@ -242,6 +242,12 @@ pub(crate) enum Op {
     BvLShr,
     /// Unsigned less-than.
     BvUlt,
+    /// Signed less-than.
+    BvSlt,
+    /// Unsigned division.
+    BvUdiv,
+    /// Unsigned remainder.
+    BvUrem,
     Concat,
     Select,
     Store,
@@ -299,6 +305,9 @@ fn op_from_str(s: &str) -> Option<Op> {
         "bvshl" => Op::BvShl,
         "bvlshr" => Op::BvLShr,
         "bvult" => Op::BvUlt,
+        "bvslt" => Op::BvSlt,
+        "bvudiv" => Op::BvUdiv,
+        "bvurem" => Op::BvUrem,
         "concat" => Op::Concat,
         "select" => Op::Select,
         "store" => Op::Store,
@@ -1178,6 +1187,9 @@ impl Encoder {
                 | Op::BvShl
                 | Op::BvLShr
                 | Op::BvUlt
+                | Op::BvSlt
+                | Op::BvUdiv
+                | Op::BvUrem
                 | Op::Concat
                 | Op::Select
                 | Op::Store,
@@ -1376,6 +1388,18 @@ fn collect_bv_assertions(
             out.push(a);
             Ok(())
         }
+        Term::App(Op::BvSlt, args) => {
+            if args.len() != 2 {
+                return Err(SmtError::BadArity("bvslt expects 2 arguments".into()));
+            }
+            let l = bv_term(&args[0], ctx)?;
+            let r = bv_term(&args[1], ctx)?;
+            let a = BvAssertion::slt(l, r).ok_or_else(|| {
+                SmtError::Unsupported("bit-vector comparison width mismatch".into())
+            })?;
+            out.push(a);
+            Ok(())
+        }
         Term::App(Op::BvUlt, args) => {
             if args.len() != 2 {
                 return Err(SmtError::BadArity("bvult expects 2 arguments".into()));
@@ -1453,6 +1477,14 @@ fn bv_term(term: &Term, ctx: &BvCtx) -> Result<BvTerm, SmtError> {
                 Op::BvMul => {
                     need(2)?;
                     BvTerm::mul(a0()?, a1()?).ok_or_else(width_mismatch)
+                }
+                Op::BvUdiv => {
+                    need(2)?;
+                    BvTerm::udiv(a0()?, a1()?).ok_or_else(width_mismatch)
+                }
+                Op::BvUrem => {
+                    need(2)?;
+                    BvTerm::urem(a0()?, a1()?).ok_or_else(width_mismatch)
                 }
                 Op::BvAnd => {
                     need(2)?;
