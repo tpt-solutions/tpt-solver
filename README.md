@@ -40,7 +40,7 @@ proofs, checked by tools like `drat-trim` and the machine-verified `cake_lpr`).
 
 Phases 0–6 (SAT/LRA/BV/array theories, certificate checking, parsers, portfolio
 solving, CLI proof and core export flags) are complete; Phase 7 is in progress. See
-`docs/internal/todo.md` for the full phased plan and what's left.
+[`todo.md`](todo.md) for the full phased plan and what's left.
 
 ## Building and testing
 
@@ -92,6 +92,13 @@ and it can be built with `mdbook build docs`.
 For using the crates as a library, see
 [`tpt-solver/examples/lib_usage.rs`](tpt-solver/examples/lib_usage.rs) (run with
 `cargo run --example lib_usage`) and the [library chapter](docs/src/library.md).
+
+## Contributing
+
+Contributions are handled through GitHub issues. Please open a bug report for a wrong
+answer, a crash, or a result the checker refused, or a feature request for a new
+input format, theory, or CLI option. Pull requests aren't accepted for now. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for what to include.
 
 ## License
 
