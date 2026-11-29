@@ -408,6 +408,14 @@ Plan: `C:\Users\Phillip\.claude\plans\review-project-fix-any-vivid-quokka.md`.
 
 ## Phase 8 — BV division and signed comparison (for tpt-invariant) — uncommitted
 
+- [x] **Soundness fix, QF_AX store walk**: the engine and the checker walked through a
+  `store` whenever the two indices were merely not yet equal, so
+  `select(store(a, i, 1), j) != select(a, j)` was reported UNSAT and the checker
+  accepted it. The walk now needs entailed distinctness (an asserted disequality
+  between the index classes, or different constants). Regression tests in core and
+  check. The Z3 differential case 5 now returns `unknown` instead of a wrong `unsat`.
+  Engine and checker both still lack extensionality, so such cases stay undecided.
+
 - [x] `BvBinOp::Udiv` / `BvBinOp::Urem`: unsigned division and remainder with SMT-LIB's zero-divisor convention. Restoring-division circuit in the blaster, a width+1 partial remainder, and eval in core and checker (`BvTerm::udiv`, `BvTerm::urem`)
 - [x] `BvAssertion::Slt`: signed less-than, as a flipped-sign-bit `ult` (`BvAssertion::slt`); eval in core and checker; parsed from `bvslt`
 - [x] SMT-LIB2 names `bvudiv`, `bvurem`, `bvslt` accepted by the parser, the e-graph classifier, and the Z3 serializer (`differential.rs`)
@@ -415,3 +423,60 @@ Plan: `C:\Users\Phillip\.claude\plans\review-project-fix-any-vivid-quokka.md`.
 - [~] Not yet: variable shifts (`bvshl`/`bvlshr` with a non-constant amount), rotates, signed division in the core (the invariant backend builds it from `Udiv`), overflow predicates
 - [ ] Commit, then bump the git pin in tpt-invariant's `tpt-invariant-core/Cargo.toml` to the new revision
 - Known: `differential::differential_array_vs_z3_when_available` fails on a clean HEAD too (QF_ALIA case 5 disagrees with Z3). Not caused by this phase
+
+## Phase 9 — Soundness hardening and array decidability (2026-11-30)
+
+Triggered by the QF_AX store-walk soundness bug (fixed in Phase 8, see above), which
+the Z3 differential caught and the existing checks did not.
+
+### 9a — Verification of the fix and of the test oracles
+- [x] Regression tests fail on the pre-fix engine and checker: the forged walk
+      certificate is rejected by the old checker, and the two core tests fail on
+      the old engine (checked by swapping in HEAD sources and reverting).
+- [x] `ax_unsat_claims_have_no_small_witness` (`tpt-solver/src/differential.rs`):
+      brute-force oracle over a small universe, independent of Z3. It refutes any
+      UNSAT claim that a witness contradicts. It catches the old bug on case 8 with
+      the pre-fix engine.
+- [ ] Run `ax_unsat_witness_long` (ignored, 20 000 cases) in release mode on
+      the nightly job; wire it into `.github/workflows/nightly.yml` (that file has
+      unrelated uncommitted edits, so do it in its own commit).
+- [ ] Brute-force witness oracle for QF_BV: small widths (2–3 bits), enumerate
+      assignments, and check every UNSAT claim. The bit-blaster in `tpt-solver-core`
+      has no independent check beyond the LRAT proof, so it is the next place a
+      walk-style bug could hide.
+- [ ] Brute-force oracle for QF_LRA is not meaningful on rationals. Rely on Farkas
+      checking plus the model check, and add a Z3 differential with more seeds.
+
+### 9b — Re-audit of the checker rules
+- [x] `tpt-solver-check/src/lra.rs` `check_farkas`: sign of multipliers, coefficient
+      cancellation, and strict/non-strict contradiction logic reviewed. No issue.
+- [x] `tpt-solver-check/src/bv.rs`: `holds`/`formula_holds` semantics reviewed,
+      including `bvudiv`/`bvurem` at zero divisor and signed `Slt` at width 128.
+      No issue.
+- [x] `tpt-solver-check/src/array.rs`: every rule re-reviewed. Only the store-walk
+      rule assumed an unestablished precondition; the other three rules compare
+      entailed equalities.
+- [ ] Repeat the full line-by-line audit of `tpt-solver-check` on the BV blaster
+      side (`tpt-solver-core/src/bv.rs`) and the LRAT checker, since the Phase 5
+      audit note predates this bug.
+- [ ] Change the Phase 5 audit note to say it predates the QF_AX fix.
+
+### 9c — Array decidability (design first, no code yet)
+The engine has no extensionality and no case split on index equality, so some
+QF_AX problems return `unknown` after the fix. Design options:
+- **Extensionality with Skolem witnesses.** For an asserted `a != b`, introduce a
+  fresh element `k` and assert `select(a, k) != select(b, k)`. The checker must
+  validate the Skolem instance, so it needs a new `AxFact::Extensionality` variant
+  with the two arrays and the fresh index term. Sound because the Skolem index is
+  a fresh constant and the instance is valid for any model.
+- **Case split on index equality for the walk.** Branch on `i = j` and `i != j`
+  when neither is entailed. This recovers the walk without assuming distinctness,
+  but the certificate then needs a case tree, which is a larger change to the
+  format and to the checker.
+- **Recommendation:** Skolem extensionality first. It is the smaller change, keeps
+  the certificate flat, and covers `ArraysDistinct`. The case split can follow if
+  benchmarks show it is needed.
+- [ ] Write the Skolem extensionality rule in the checker and the engine, with a
+      Z3 differential and the witness oracle covering it.
+- [ ] Measure the `unknown` rate on the `ax_decided_answers_are_always_kernel_accepted`
+      generator before and after, and record it here.

@@ -897,3 +897,96 @@ fn ax_decided_answers_are_always_kernel_accepted() {
         "generator should decide most cases, got {decided}"
     );
 }
+
+/// Brute-force soundness oracle for QF_AX. Whenever the engine claims UNSAT, no
+/// model over a small universe may satisfy the assertions. Element variables take
+/// values in `{0,1,2}`; each array variable is a default in `{0,1,2}` plus entries
+/// at indices `0,1,2` in `{0,1,2}`. Any witness found is a genuine model, so an
+/// UNSAT claim that it refutes is a wrong answer. Independent of Z3.
+#[test]
+fn ax_unsat_claims_have_no_small_witness() {
+    ax_witness_oracle(0xb007_f0ce, 300);
+}
+
+/// Long run of the witness oracle: `cargo test -- --ignored ax_unsat_witness_long`.
+#[test]
+#[ignore = "long-running soundness sweep"]
+fn ax_unsat_witness_long() {
+    ax_witness_oracle(0x1005_e5ca, 20_000);
+}
+
+fn ax_witness_oracle(seed: u64, cases: u32) {
+    use tpt_solver_core::array::{assertions_hold, ArrayModel, ConcreteArray};
+
+    let mut rng = Lcg(seed);
+    let mut unsat_checked = 0u32;
+    for case in 0..cases {
+        let navars = 1 + rng.below(2);
+        let nevars = 1 + rng.below(3);
+        let mut assertions = Vec::new();
+        for _ in 0..(1 + rng.below(4)) {
+            let kind = rng.below(4);
+            let elem = |rng: &mut Lcg| gen_ax_elem(rng, navars, nevars, 2);
+            let arr = |rng: &mut Lcg| gen_ax_arr(rng, navars, nevars, 2);
+            assertions.push(match kind {
+                0 => ArrAssertion::ElemsEqual(elem(&mut rng), elem(&mut rng)),
+                1 => ArrAssertion::ArraysEqual(arr(&mut rng), arr(&mut rng)),
+                2 => ArrAssertion::ElemsDistinct(elem(&mut rng), elem(&mut rng)),
+                _ => ArrAssertion::ArraysDistinct(arr(&mut rng), arr(&mut rng)),
+            });
+        }
+        let (claim, _verdict) = solve_and_check_arrays(navars, nevars, &assertions, 200_000);
+        if claim == SolveResult::Unsat {
+            unsat_checked += 1;
+            if let Some(model) = find_small_witness(navars, nevars, &assertions) {
+                panic!(
+                    "case {case}: UNSAT claimed, but a model exists: {model:?}
+{assertions:?}"
+                );
+            }
+        }
+    }
+    assert!(unsat_checked > cases / 20, "too few UNSAT claims to test: {unsat_checked}");
+
+    fn find_small_witness(
+        navars: u32,
+        nevars: u32,
+        assertions: &[ArrAssertion],
+    ) -> Option<ArrayModel> {
+        let arr_choices: Vec<ConcreteArray> = {
+            let mut out = Vec::new();
+            for default in 0..3u64 {
+                for code in 0..81u64 {
+                    let entries = (0..3u64)
+                        .map(|i| (i, (code / 3u64.pow(i as u32)) % 3))
+                        .collect();
+                    out.push(ConcreteArray { default, entries });
+                }
+            }
+            out
+        };
+        let elem_count = 3u64.pow(nevars);
+        let arr_count = arr_choices.len() as u64;
+        let total = elem_count * arr_count.pow(navars);
+        for code in 0..total {
+            let mut rest = code;
+            let elems: Vec<u64> = (0..nevars)
+                .map(|_| {
+                    let v = rest % 3;
+                    rest /= 3;
+                    v
+                })
+                .collect();
+            let mut arrays = Vec::new();
+            for _ in 0..navars {
+                arrays.push(arr_choices[(rest % arr_count) as usize].clone());
+                rest /= arr_count;
+            }
+            let model = ArrayModel { arrays, elems };
+            if assertions_hold(assertions, &model) == Some(true) {
+                return Some(model);
+            }
+        }
+        None
+    }
+}

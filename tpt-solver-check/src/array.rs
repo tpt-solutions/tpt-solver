@@ -147,6 +147,43 @@ impl KernelAx {
         id
     }
 
+    /// Whether cells `a` and `b` are entailed distinct: their classes hold different
+    /// constants, or an asserted element disequality joins the two classes. Two
+    /// cells that are merely not yet equal are NOT thereby distinct.
+    fn distinct(&mut self, a: usize, b: usize, assertions: &[ArrAssertion]) -> bool {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra == rb {
+            return false;
+        }
+        let mut va: Vec<u64> = Vec::new();
+        let mut vb: Vec<u64> = Vec::new();
+        for c in 0..self.konst.len() {
+            if let Some(v) = self.konst[c] {
+                let r = self.find(c);
+                if r == ra {
+                    va.push(v);
+                } else if r == rb {
+                    vb.push(v);
+                }
+            }
+        }
+        if va.iter().any(|x| vb.iter().any(|y| x != y)) {
+            return true;
+        }
+        for asrt in assertions {
+            if let ArrAssertion::ElemsDistinct(x, y) = asrt {
+                let (Some(cx), Some(cy)) = (self.ie(x, 0), self.ie(y, 0)) else {
+                    continue;
+                };
+                let (rx, ry) = (self.find(cx), self.find(cy));
+                if (rx == ra && ry == rb) || (rx == rb && ry == ra) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn ie(&mut self, e: &ElemExpr, d: u32) -> Option<usize> {
         if d > MAX_DEPTH {
             return None;
@@ -241,7 +278,7 @@ fn sel_parts(s: &ElemExpr) -> Option<(&ArrayExpr, &ElemExpr)> {
 /// * `Some(false)` — a shape-valid fact whose preconditions do not hold yet
 ///   (retry in a later stratum).
 /// * `None` — malformed term/shape (caller reports `Inconclusive`).
-fn apply(k: &mut KernelAx, f: &AxFact) -> Option<bool> {
+fn apply(k: &mut KernelAx, f: &AxFact, assertions: &[ArrAssertion]) -> Option<bool> {
     match f {
         AxFact::SelectOfConstArray { select } => {
             let (arr, _) = sel_parts(select)?;
@@ -286,8 +323,10 @@ fn apply(k: &mut KernelAx, f: &AxFact) -> Option<bool> {
             let ic = k.ie(i, 0)?;
             let jc = k.ie(j, 0)?;
             let ic2 = k.ie(inner, 0)?;
-            if k.find(ic) == k.find(jc) {
-                return Some(false); // indices must still be distinct
+            if !k.distinct(ic, jc, assertions) {
+                // Distinctness must be entailed; indices that are merely not yet
+                // equal do not license the walk.
+                return Some(false);
             }
             if k.find(sc) != k.find(ic2) {
                 k.unite(sc, ic2);
@@ -370,7 +409,7 @@ pub fn check_ax_unsat(
             if consumed[i] {
                 continue;
             }
-            match apply(&mut k, f) {
+            match apply(&mut k, f, assertions) {
                 None => return Outcome::Inconclusive,
                 Some(true) => {
                     consumed[i] = true;
@@ -596,5 +635,40 @@ mod tests {
             clash: Some(tpt_solver_core::array::Disequality::Elems(ev(0), ev(1))),
         };
         assert!(check_ax_unsat(&asserts, &cert).is_reject());
+    }
+
+    #[test]
+    fn walk_without_entailed_distinctness_is_rejected() {
+        // The certificate walks through the store assuming i != j, which nothing
+        // asserts: the kernel must refuse it.
+        let sel = ElemExpr::select(ArrayExpr::store(av(0), ev(0), k(1)), ev(1));
+        let base = ElemExpr::select(av(0), ev(1));
+        let asserts = vec![ArrAssertion::ElemsDistinct(sel.clone(), base.clone())];
+        let cert = tpt_solver_core::array::AxCertificate {
+            facts: vec![tpt_solver_core::array::AxFact::SelectOfStoreWalk {
+                select: sel.clone(),
+                inner: base.clone(),
+            }],
+            clash: Some(tpt_solver_core::array::Disequality::Elems(sel, base)),
+        };
+        assert!(check_ax_unsat(&asserts, &cert).is_reject());
+    }
+
+    #[test]
+    fn walk_with_asserted_distinct_indices_is_accepted() {
+        let sel = ElemExpr::select(ArrayExpr::store(av(0), ev(0), k(1)), ev(1));
+        let base = ElemExpr::select(av(0), ev(1));
+        let asserts = vec![
+            ArrAssertion::ElemsDistinct(ev(0), ev(1)),
+            ArrAssertion::ElemsDistinct(sel.clone(), base.clone()),
+        ];
+        let cert = tpt_solver_core::array::AxCertificate {
+            facts: vec![tpt_solver_core::array::AxFact::SelectOfStoreWalk {
+                select: sel.clone(),
+                inner: base.clone(),
+            }],
+            clash: Some(tpt_solver_core::array::Disequality::Elems(sel, base)),
+        };
+        assert!(check_ax_unsat(&asserts, &cert).is_accept());
     }
 }

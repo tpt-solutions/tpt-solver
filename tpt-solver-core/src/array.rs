@@ -499,14 +499,35 @@ fn sel_parts(s: &ElemExpr) -> Option<(&ArrayExpr, &ElemExpr)> {
     }
 }
 
+/// Whether cells `a` and `b` are entailed distinct under the current partition:
+/// their classes hold different constants, or an asserted disequality joins them.
+/// Equality of the indices is never assumed.
+fn distinct_classes(cl: &mut Closure, diseqs: &[(usize, usize)], a: usize, b: usize) -> bool {
+    let (ra, rb) = (cl.find(a), cl.find(b));
+    if ra == rb {
+        return false;
+    }
+    if let (Some(x), Some(y)) = (cl.val[ra], cl.val[rb]) {
+        if x != y {
+            return true;
+        }
+    }
+    diseqs.iter().any(|&(x, y)| {
+        let (rx, ry) = (cl.find(x), cl.find(y));
+        (rx == ra && ry == rb) || (rx == rb && ry == ra)
+    })
+}
+
 /// Apply one fact under the current partition using ONLY its local term shape,
 /// exactly as the trusted kernel does. Returns `false` when a precondition
 /// does not hold yet (the stratified replay retries later).
-fn apply_fact(cl: &mut Closure, f: &AxFact) -> bool {
+fn apply_fact(cl: &mut Closure, f: &AxFact, diseqs: &[(usize, usize)]) -> bool {
     match f {
         AxFact::SelectOfConstArray { select } => apply_sel_const_array(cl, select),
         AxFact::SelectOfStoreIsIndex { select } => apply_sel_store_is_index(cl, select),
-        AxFact::SelectOfStoreWalk { select, inner } => apply_sel_store_walk(cl, select, inner),
+        AxFact::SelectOfStoreWalk { select, inner } => {
+            apply_sel_store_walk(cl, select, inner, diseqs)
+        }
         AxFact::CongruentSelects { left, right } => apply_congruent_selects(cl, left, right),
     }
 }
@@ -564,7 +585,12 @@ fn apply_sel_store_is_index(cl: &mut Closure, select: &ElemExpr) -> bool {
     true
 }
 
-fn apply_sel_store_walk(cl: &mut Closure, select: &ElemExpr, inner: &ElemExpr) -> bool {
+fn apply_sel_store_walk(
+    cl: &mut Closure,
+    select: &ElemExpr,
+    inner: &ElemExpr,
+    diseqs: &[(usize, usize)],
+) -> bool {
     let Some((arr, j)) = sel_parts(select) else {
         return false;
     };
@@ -588,8 +614,8 @@ fn apply_sel_store_walk(cl: &mut Closure, select: &ElemExpr, inner: &ElemExpr) -
         Some(c) => c,
         None => return false,
     };
-    if cl.find(ic) == cl.find(jc) {
-        return false; // indices became equal; this walk no longer applies
+    if !distinct_classes(cl, diseqs, ic, jc) {
+        return false; // distinctness not entailed: the walk is unsound here
     }
     let ic2 = match cl.intern_elem(inner, 0) {
         Some(c) => c,
@@ -656,7 +682,7 @@ fn replay_clash(
             if consumed[fi] {
                 continue;
             }
-            if apply_fact(cl, f) {
+            if apply_fact(cl, f, diseqs) {
                 consumed[fi] = true;
                 progress = true;
             }
@@ -747,149 +773,126 @@ pub fn solve_arrays(
         }
     }
 
-    // Index pairs whose distinctness was assumed by a walkthrough fact and
-    // later invalidated; forcing them equal and re-running restores soundness.
-    let mut extra_pairs: Vec<(usize, usize)> = Vec::new();
+    if !fuel.burn_one() {
+        return None;
+    }
+    cl.reset_uf();
+    let mut clash = false;
+    for &(x, y) in &forced {
+        if cl.find(x) != cl.find(y) && cl.unite(x, y) {
+            clash = true;
+        }
+    }
 
-    loop {
+    let mut facts: Vec<AxFact> = Vec::new();
+    let mut queue: Vec<usize> = (0..cl.kinds.len())
+        .filter(|&c| matches!(cl.kinds[c], Kind::Select(..)))
+        .collect();
+    let mut qi = 0usize;
+    let mut sel_reg: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for &s in &queue {
+        if let Kind::Select(a, j) = cl.kinds[s] {
+            sel_reg.insert((a, j), s);
+        }
+    }
+    let mut cmap: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+
+    let mut changed = true;
+    while changed && !clash {
         if !fuel.burn_one() {
             return None;
         }
-        cl.reset_uf();
-        let combined: Vec<(usize, usize)> =
-            forced.iter().chain(extra_pairs.iter()).copied().collect();
-        let mut clash = false;
-        for &(x, y) in &combined {
-            if cl.find(x) != cl.find(y) && cl.unite(x, y) {
-                clash = true;
-            }
-        }
-
-        let mut facts: Vec<AxFact> = Vec::new();
-        let mut queue: Vec<usize> = (0..cl.kinds.len())
-            .filter(|&c| matches!(cl.kinds[c], Kind::Select(..)))
-            .collect();
-        let mut qi = 0usize;
-        let mut sel_reg: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-        for &s in &queue {
-            if let Kind::Select(a, j) = cl.kinds[s] {
-                sel_reg.insert((a, j), s);
-            }
-        }
-        let mut cmap: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-
-        let mut changed = true;
-        while changed && !clash {
+        changed = false;
+        while qi < queue.len() && !clash {
             if !fuel.burn_one() {
                 return None;
             }
-            changed = false;
-            while qi < queue.len() && !clash {
-                if !fuel.burn_one() {
-                    return None;
+            let s = queue[qi];
+            qi += 1;
+            let Kind::Select(ac, jc) = cl.kinds[s] else {
+                continue;
+            };
+            let prep = cl.find(ac);
+            match cl.kinds[prep] {
+                Kind::ConstArr(vc) => {
+                    if cl.find(s) != cl.find(vc) {
+                        let st = literal_select(&cl, prep, jc)?;
+                        facts.push(AxFact::SelectOfConstArray { select: st });
+                        clash = cl.unite(s, vc);
+                        changed = true;
+                    }
                 }
-                let s = queue[qi];
-                qi += 1;
-                let Kind::Select(ac, jc) = cl.kinds[s] else {
-                    continue;
-                };
-                let prep = cl.find(ac);
-                match cl.kinds[prep] {
-                    Kind::ConstArr(vc) => {
+                Kind::Store(b, ic, vc) => {
+                    let fi = cl.find(ic);
+                    let fj = cl.find(jc);
+                    if fi == fj {
                         if cl.find(s) != cl.find(vc) {
                             let st = literal_select(&cl, prep, jc)?;
-                            facts.push(AxFact::SelectOfConstArray { select: st });
+                            facts.push(AxFact::SelectOfStoreIsIndex { select: st });
                             clash = cl.unite(s, vc);
                             changed = true;
                         }
-                    }
-                    Kind::Store(b, ic, vc) => {
-                        let fi = cl.find(ic);
-                        let fj = cl.find(jc);
-                        if fi == fj {
-                            if cl.find(s) != cl.find(vc) {
-                                let st = literal_select(&cl, prep, jc)?;
-                                facts.push(AxFact::SelectOfStoreIsIndex { select: st });
-                                clash = cl.unite(s, vc);
-                                changed = true;
+                    } else if !distinct_classes(&mut cl, &diseqs, ic, jc) {
+                        // Distinctness is not entailed, so the walk would be unsound:
+                        // leave this select open.
+                    } else {
+                        let (Some(st), Some(bt), Some(jt)) = (
+                            literal_select(&cl, prep, jc),
+                            cl.aterm.get(&b).cloned(),
+                            cl.eterm.get(&jc).cloned(),
+                        ) else {
+                            return None;
+                        };
+                        let inner = ElemExpr::Select(Box::new(bt), Box::new(jt));
+                        let s2 = match sel_reg.get(&(b, jc)) {
+                            Some(&x) => x,
+                            None => {
+                                let c2 = cl.intern_elem(&inner, 0)?;
+                                sel_reg.insert((b, jc), c2);
+                                queue.push(c2);
+                                c2
                             }
-                        } else {
-                            let (Some(st), Some(bt), Some(jt)) = (
-                                literal_select(&cl, prep, jc),
-                                cl.aterm.get(&b).cloned(),
-                                cl.eterm.get(&jc).cloned(),
-                            ) else {
-                                return None;
-                            };
-                            let inner = ElemExpr::Select(Box::new(bt), Box::new(jt));
-                            let s2 = match sel_reg.get(&(b, jc)) {
-                                Some(&x) => x,
-                                None => {
-                                    let c2 = cl.intern_elem(&inner, 0)?;
-                                    sel_reg.insert((b, jc), c2);
-                                    queue.push(c2);
-                                    c2
-                                }
-                            };
-                            if cl.find(s) != cl.find(s2) {
-                                facts.push(AxFact::SelectOfStoreWalk { select: st, inner });
-                                clash = cl.unite(s, s2);
-                                changed = true;
-                            }
+                        };
+                        if cl.find(s) != cl.find(s2) {
+                            facts.push(AxFact::SelectOfStoreWalk { select: st, inner });
+                            clash = cl.unite(s, s2);
+                            changed = true;
                         }
                     }
-                    _ => {}
                 }
-                match congrue(&mut cl, &mut cmap, s, &mut facts) {
-                    None => return None,
-                    Some(true) => clash = true,
-                    Some(false) => {}
-                }
+                _ => {}
             }
-            // Full congruence sweep: representatives may have shifted.
-            let snapshot: Vec<usize> = queue.clone();
-            for s in snapshot {
-                match congrue(&mut cl, &mut cmap, s, &mut facts) {
-                    None => return None,
-                    Some(true) => {
-                        clash = true;
-                        changed = true;
-                    }
-                    Some(false) => {}
-                }
+            match congrue(&mut cl, &mut cmap, s, &mut facts) {
+                None => return None,
+                Some(true) => clash = true,
+                Some(false) => {}
             }
         }
+        // Full congruence sweep: representatives may have shifted.
+        let snapshot: Vec<usize> = queue.clone();
+        for s in snapshot {
+            match congrue(&mut cl, &mut cmap, s, &mut facts) {
+                None => return None,
+                Some(true) => {
+                    clash = true;
+                    changed = true;
+                }
+                Some(false) => {}
+            }
+        }
+    }
 
-        if diseqs.iter().any(|&(x, y)| cl.find(x) == cl.find(y)) {
-            clash = true;
-        }
+    if diseqs.iter().any(|&(x, y)| cl.find(x) == cl.find(y)) {
+        clash = true;
+    }
 
-        if clash {
-            if let Some(hit) = replay_clash(&mut cl, &combined, &facts, &diseqs) {
-                let clash_term = hit.map(|i| diseq_terms[i].clone());
-                return Some(AxOutcome::Unsat(AxCertificate {
-                    facts,
-                    clash: clash_term,
-                }));
-            }
-            // Ban invalidated walkthrough assumptions and retry.
-            let mut added = false;
-            let suspected: Vec<(usize, usize)> = facts
-                .iter()
-                .filter_map(|f| walk_index_pair(&cl, f))
-                .collect();
-            for (ic, jc) in suspected {
-                if cl.find(ic) == cl.find(jc) && !extra_pairs.contains(&(ic, jc)) {
-                    extra_pairs.push((ic, jc));
-                    added = true;
-                }
-            }
-            if !added {
-                return None; // cannot repair honestly; refuse to guess
-            }
-            continue;
-        }
-        break;
+    if clash {
+        let hit = replay_clash(&mut cl, &forced, &facts, &diseqs)?;
+        let clash_term = hit.map(|i| diseq_terms[i].clone());
+        return Some(AxOutcome::Unsat(AxCertificate {
+            facts,
+            clash: clash_term,
+        }));
     }
 
     // No clash: extract a model and self-check it before claiming Sat.
@@ -915,23 +918,6 @@ fn literal_select(cl: &Closure, arr_cell: usize, idx_cell: usize) -> Option<Elem
         Box::new(cl.aterm.get(&arr_cell)?.clone()),
         Box::new(cl.eterm.get(&idx_cell)?.clone()),
     ))
-}
-
-/// Index pair `(i, j)` whose distinctness a walkthrough fact assumed, used by
-/// the ban-and-retry loop. `None` for other fact shapes or malformed terms.
-fn walk_index_pair(cl: &Closure, f: &AxFact) -> Option<(usize, usize)> {
-    match f {
-        AxFact::SelectOfStoreWalk { select, .. } => {
-            let (arr, j) = sel_parts(select)?;
-            let ArrayExpr::Store(_, i, _) = arr else {
-                return None;
-            };
-            let ic = cl.ek.get(i.as_ref()).copied()?;
-            let jc = cl.ek.get(j).copied()?;
-            Some((ic, jc))
-        }
-        _ => None,
-    }
 }
 
 /// Congruence: register this select under its current representative key and
@@ -1421,5 +1407,33 @@ mod tests {
             }
             other => panic!("expected Sat, got {:?}", other.is_some()),
         }
+    }
+
+    #[test]
+    fn walk_through_store_needs_entailed_distinctness() {
+        // select(store(a, i, 1), j) != select(a, j) is satisfiable with i == j, so
+        // the engine must not derive UNSAT by walking through the store.
+        let sel = ElemExpr::select(ArrayExpr::store(av(0), ev(0), k(1)), ev(1));
+        let base = ElemExpr::select(av(0), ev(1));
+        let asserts = vec![ArrAssertion::ElemsDistinct(sel, base)];
+        assert!(!matches!(
+            solve_arrays(1, 2, &asserts, 10_000),
+            Some(AxOutcome::Unsat(_))
+        ));
+    }
+
+    #[test]
+    fn walk_through_store_with_asserted_distinct_indices_is_unsat() {
+        // With i != j asserted, the walk is entailed and the contradiction is genuine.
+        let sel = ElemExpr::select(ArrayExpr::store(av(0), ev(0), k(1)), ev(1));
+        let base = ElemExpr::select(av(0), ev(1));
+        let asserts = vec![
+            ArrAssertion::ElemsDistinct(ev(0), ev(1)),
+            ArrAssertion::ElemsDistinct(sel, base),
+        ];
+        assert!(matches!(
+            solve_arrays(1, 2, &asserts, 10_000),
+            Some(AxOutcome::Unsat(_))
+        ));
     }
 }
