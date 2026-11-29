@@ -405,3 +405,13 @@ Plan: `C:\Users\Phillip\.claude\plans\review-project-fix-any-vivid-quokka.md`.
       library use and FAQ; deployed by the Pages workflow.
 - [ ] Still open from Phase 6: SAT-COMP / SMT-COMP benchmark run (needs the official
       corpora and hardware).
+
+## Phase 8 — BV division and signed comparison (for tpt-invariant) — uncommitted
+
+- [x] `BvBinOp::Udiv` / `BvBinOp::Urem`: unsigned division and remainder with SMT-LIB's zero-divisor convention. Restoring-division circuit in the blaster, a width+1 partial remainder, and eval in core and checker (`BvTerm::udiv`, `BvTerm::urem`)
+- [x] `BvAssertion::Slt`: signed less-than, as a flipped-sign-bit `ult` (`BvAssertion::slt`); eval in core and checker; parsed from `bvslt`
+- [x] SMT-LIB2 names `bvudiv`, `bvurem`, `bvslt` accepted by the parser, the e-graph classifier, and the Z3 serializer (`differential.rs`)
+- [x] `tpt-solver-core/tests/bv_division.rs`: every constant pair at widths 1–4 against SMT-LIB, plus a variable-dividend model check
+- [~] Not yet: variable shifts (`bvshl`/`bvlshr` with a non-constant amount), rotates, signed division in the core (the invariant backend builds it from `Udiv`), overflow predicates
+- [ ] Commit, then bump the git pin in tpt-invariant's `tpt-invariant-core/Cargo.toml` to the new revision
+- Known: `differential::differential_array_vs_z3_when_available` fails on a clean HEAD too (QF_ALIA case 5 disagrees with Z3). Not caused by this phase
