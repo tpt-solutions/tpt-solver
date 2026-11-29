@@ -453,8 +453,9 @@ the Z3 differential caught and the existing checks did not.
       `bv_unsat_proof_with_repeated_literals_is_accepted`. The bug only made the
       checker too strict (no wrong acceptance), but a false Reject looks like an
       engine bug, so it mattered.
-- [ ] The CNF path also reported `checker: inconclusive` on the same CNF before the
-      fix. Confirm that was this bug and not a separate one.
+- [x] The CNF path also reported `checker: inconclusive` on the same CNF before the
+      fix. Rerunning the CLI on that CNF after the fix gives `checker: accept`, which
+      confirms it was this bug.
 - [ ] Brute-force oracle for QF_LRA is not meaningful on rationals. Rely on Farkas
       checking plus the model check, and add a Z3 differential with more seeds.
 
