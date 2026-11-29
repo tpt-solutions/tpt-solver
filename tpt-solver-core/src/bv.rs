@@ -51,6 +51,12 @@ pub enum BvBinOp {
     Sub,
     /// Multiplication (wraps mod 2^width).
     Mul,
+    /// Unsigned division. A zero divisor gives the all-ones quotient, as in
+    /// SMT-LIB `bvudiv`.
+    Udiv,
+    /// Unsigned remainder. A zero divisor gives the dividend, as in SMT-LIB
+    /// `bvurem`.
+    Urem,
 }
 
 /// A word-level bit-vector term.
@@ -211,6 +217,16 @@ impl BvTerm {
         BvTerm::boxed_bin(BvBinOp::Mul, lhs, rhs)
     }
 
+    /// Unsigned division of two same-width terms (SMT-LIB `bvudiv`).
+    pub fn udiv(lhs: BvTerm, rhs: BvTerm) -> Option<BvTerm> {
+        BvTerm::boxed_bin(BvBinOp::Udiv, lhs, rhs)
+    }
+
+    /// Unsigned remainder of two same-width terms (SMT-LIB `bvurem`).
+    pub fn urem(lhs: BvTerm, rhs: BvTerm) -> Option<BvTerm> {
+        BvTerm::boxed_bin(BvBinOp::Urem, lhs, rhs)
+    }
+
     /// Bitwise negation.
     #[allow(clippy::should_implement_trait)]
     pub fn not(arg: BvTerm) -> Option<BvTerm> {
@@ -285,14 +301,16 @@ impl BvTerm {
     }
 }
 
-/// An assertion of the bit-vector problem: unsigned comparison of two
-/// same-width terms.
+/// An assertion of the bit-vector problem: a comparison of two same-width
+/// terms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BvAssertion {
     /// `lhs == rhs` (bitwise equality).
     Eq(BvTerm, BvTerm),
     /// `lhs < rhs` (unsigned).
     Ult(BvTerm, BvTerm),
+    /// `lhs < rhs` (two's-complement signed).
+    Slt(BvTerm, BvTerm),
 }
 
 impl BvAssertion {
@@ -309,6 +327,15 @@ impl BvAssertion {
     pub fn ult(lhs: BvTerm, rhs: BvTerm) -> Option<BvAssertion> {
         if lhs.width() == rhs.width() {
             Some(BvAssertion::Ult(lhs, rhs))
+        } else {
+            None
+        }
+    }
+
+    /// Build a signed less-than assertion; `None` on a width mismatch.
+    pub fn slt(lhs: BvTerm, rhs: BvTerm) -> Option<BvAssertion> {
+        if lhs.width() == rhs.width() {
+            Some(BvAssertion::Slt(lhs, rhs))
         } else {
             None
         }
@@ -346,6 +373,8 @@ pub fn eval_bv(term: &BvTerm, env: &[u128]) -> Option<u128> {
                     BvBinOp::Add => Some(l.wrapping_add(r) & mask(w)),
                     BvBinOp::Sub => Some(l.wrapping_sub(r) & mask(w)),
                     BvBinOp::Mul => Some(l.wrapping_mul(r) & mask(w)),
+                    BvBinOp::Udiv => Some(if r == 0 { mask(w) } else { l / r }),
+                    BvBinOp::Urem => Some(if r == 0 { l } else { l % r }),
                 }
             }
             BvTerm::Shift {
@@ -417,6 +446,24 @@ fn assertion_holds(a: &BvAssertion, values: &[u128]) -> Option<bool> {
     match a {
         BvAssertion::Eq(l, r) => Some(eval_bv(l, values)? == eval_bv(r, values)?),
         BvAssertion::Ult(l, r) => Some(eval_bv(l, values)? < eval_bv(r, values)?),
+        BvAssertion::Slt(l, r) => {
+            let w = l.width();
+            Some(signed_value(eval_bv(l, values)?, w) < signed_value(eval_bv(r, values)?, w))
+        }
+    }
+}
+
+/// The two's-complement value of the `width`-bit pattern `raw`.
+fn signed_value(raw: u128, width: u8) -> i128 {
+    let w = u32::from(width);
+    if w == 0 || w >= 128 {
+        // A 128-bit pattern is already the right two's-complement value.
+        return raw as i128;
+    }
+    if raw >> (w - 1) & 1 == 0 {
+        raw as i128
+    } else {
+        raw as i128 - (1i128 << w)
     }
 }
 
@@ -548,6 +595,53 @@ impl Blaster {
         self.add_bits(&inverted, &one, self.false_lit())
     }
 
+    /// Unsigned restoring division. Returns `(quotient, remainder)`.
+    ///
+    /// Each step shifts the partial remainder left, brings in the next bit of
+    /// the dividend, and subtracts the divisor when that does not borrow. The
+    /// partial remainder stays below the divisor, so it needs one bit beyond
+    /// the width. For a zero divisor every step subtracts zero, which gives the
+    /// all-ones quotient and the dividend as remainder (SMT-LIB conventions).
+    fn udiv_bits(&mut self, n: &[i32], d: &[i32]) -> (Vec<i32>, Vec<i32>) {
+        let w = n.len();
+        let fl = self.false_lit();
+        let tl = self.true_lit();
+        let mut d_ext: Vec<i32> = d.to_vec();
+        d_ext.push(fl);
+        let not_d: Vec<i32> = d_ext.iter().map(|&b| -b).collect();
+        let mut rem: Vec<i32> = vec![fl; w + 1];
+        let mut quotient = vec![fl; w];
+        for i in (0..w).rev() {
+            // shifted = (rem << 1) | n[i], in w + 1 bits.
+            let mut shifted = Vec::with_capacity(w + 1);
+            shifted.push(n[i]);
+            shifted.extend_from_slice(&rem[..w]);
+            // shifted - d, modulo 2^(w+1), and whether shifted < d.
+            let diff = self.add_bits(&shifted, &not_d, tl);
+            let below = self.ult_lit(&shifted, &d_ext);
+            let ge = -below;
+            quotient[i] = ge;
+            let mut next = Vec::with_capacity(w + 1);
+            for k in 0..=w {
+                let take = self.g_and(ge, diff[k]);
+                let keep = self.g_and(below, shifted[k]);
+                next.push(self.g_or(take, keep));
+            }
+            rem = next;
+        }
+        (quotient, rem[..w].to_vec())
+    }
+
+    /// The bits of a signed comparison: flipping the sign bit turns `<s` into
+    /// `<u`. Negating a literal is free in CNF, so no clauses are added.
+    fn sign_flipped(bits: &[i32]) -> Vec<i32> {
+        let mut out = bits.to_vec();
+        if let Some(sign) = out.last_mut() {
+            *sign = -*sign;
+        }
+        out
+    }
+
     /// Bit-blast `t`, allocating variable bits on first encounter. Iterative;
     /// shared subterms are memoized structurally.
     fn term(&mut self, root: &BvTerm, var_bits: &mut [Vec<i32>]) -> Option<Vec<i32>> {
@@ -655,6 +749,8 @@ impl Blaster {
                         Some(self.add_bits(&l, &nr, self.false_lit()))
                     }
                     BvBinOp::Mul => Some(self.mul_bits(&l, &r)),
+                    BvBinOp::Udiv => Some(self.udiv_bits(&l, &r).0),
+                    BvBinOp::Urem => Some(self.udiv_bits(&l, &r).1),
                     BvBinOp::And | BvBinOp::Or | BvBinOp::Xor => {
                         let mut out = Vec::with_capacity(l.len());
                         for k in 0..l.len().min(r.len()) {
@@ -771,6 +867,14 @@ impl Blaster {
                 }
                 self.ult_lit(&lb, &rb)
             }
+            BvFormula::Atom(BvAssertion::Slt(l, r)) => {
+                let lb = self.term(l, var_bits)?;
+                let rb = self.term(r, var_bits)?;
+                if lb.len() != rb.len() {
+                    return None;
+                }
+                self.ult_lit(&Self::sign_flipped(&lb), &Self::sign_flipped(&rb))
+            }
             BvFormula::Not(inner) => -self.formula_lit(inner, var_bits)?,
             BvFormula::And(parts) => {
                 let mut acc = self.true_lit();
@@ -879,7 +983,7 @@ pub fn blast_bv(var_count: u32, assertions: &[BvAssertion]) -> Option<BlastedBv>
     let mut var_bits: Vec<Vec<i32>> = vec![Vec::new(); var_count as usize];
     for a in assertions {
         let (lb, rb) = match a {
-            BvAssertion::Eq(l, r) | BvAssertion::Ult(l, r) => {
+            BvAssertion::Eq(l, r) | BvAssertion::Ult(l, r) | BvAssertion::Slt(l, r) => {
                 let lb = blaster.term(l, &mut var_bits)?;
                 let rb = blaster.term(r, &mut var_bits)?;
                 if lb.len() != rb.len() {
@@ -891,6 +995,9 @@ pub fn blast_bv(var_count: u32, assertions: &[BvAssertion]) -> Option<BlastedBv>
         match a {
             BvAssertion::Eq(..) => blaster.blast_eq(&lb, &rb),
             BvAssertion::Ult(..) => blaster.blast_ult(&lb, &rb),
+            BvAssertion::Slt(..) => {
+                blaster.blast_ult(&Blaster::sign_flipped(&lb), &Blaster::sign_flipped(&rb));
+            }
         }
     }
     Some(BlastedBv {
