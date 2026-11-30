@@ -7,6 +7,18 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 description = "WebAssembly bindings and browser playground for tpt-solver"
+readme = "README.md"
+keywords = [
+    "wasm",
+    "webassembly",
+    "sat",
+    "smt",
+    "solver",
+]
+categories = [
+    "wasm",
+    "science",
+]
 publish = false
 
 [lib]

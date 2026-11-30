@@ -23,13 +23,14 @@ keywords = [
     "sat",
     "smt",
     "solver",
-    "constraint-satisfaction",
-    "linear-programming",
+    "cdcl",
+    "linear-arithmetic",
 ]
 categories = [
     "algorithms",
     "mathematics",
     "science",
+    "no-std",
 ]
 
 [dependencies]

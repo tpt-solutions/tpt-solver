@@ -7,6 +7,18 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 description = "Python bindings for the tpt-solver SAT/SMT suite"
+readme = "README.md"
+keywords = [
+    "python",
+    "pyo3",
+    "sat",
+    "smt",
+    "solver",
+]
+categories = [
+    "science",
+    "api-bindings",
+]
 publish = false
 
 [lib]

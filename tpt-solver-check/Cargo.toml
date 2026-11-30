@@ -30,6 +30,7 @@ categories = [
     "algorithms",
     "mathematics",
     "science",
+    "no-std",
 ]
 
 [dependencies]

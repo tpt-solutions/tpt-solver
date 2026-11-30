@@ -23,13 +23,14 @@ keywords = [
     "sat",
     "smt",
     "solver",
-    "cli",
-    "parsing",
+    "dimacs",
+    "smt-lib",
 ]
 categories = [
     "command-line-utilities",
     "algorithms",
     "parsing",
+    "science",
 ]
 
 # Config for 'dist'
