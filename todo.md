@@ -479,8 +479,17 @@ the Z3 differential caught and the existing checks did not.
       widths go up to 6 (at most 2^12 assignments per problem). Mutation check: swapping
       `urem` for its quotient in the blaster is caught by the oracle. The blaster is
       covered by the oracle at widths ≤ 6, not by a line-by-line audit.
+- [x] Z3 differential at widths 7–16: `differential_bv_wide_vs_z3_when_available`
+      (80 cases in the normal suite) and the ignored 4000-case `bv_wide_vs_z3_long`
+      (passed: 4000 decided, all matching Z3, none undecided).
+      Each third of the cases pins one `mul`, `udiv` or `urem` result to a constant,
+      because random terms rarely expose a wrong divider. A deliberately wrong `urem`
+      is caught by the targeted cases (random cases alone did not catch it).
+- [ ] Wrong SAT models are downgraded to `Unknown` by `solve_bv`'s self-check, so a
+      differential test quietly skips them. The wide test asserts that at most 10% are
+      undecided. Check whether the same masking hides failures in the AX and LRA paths.
 - [ ] Line-by-line audit of the BV blaster (`tpt-solver-core/src/bv.rs`) for widths
-      above 6. The oracle cannot reach those; use a Z3 differential at larger widths.
+      above 16. The Z3 differential now reaches 16, so this is a smaller gap.
 - [ ] Change the Phase 5 audit note to say it predates the QF_AX fix.
 
 ### 9c — Array decidability (design first, no code yet)

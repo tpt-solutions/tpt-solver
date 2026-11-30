@@ -1105,3 +1105,111 @@ fn bv_unsat_proof_with_repeated_literals_is_accepted() {
     assert_eq!(claim, SolveResult::Unsat);
     assert!(verdict.is_accept(), "kernel refused the proof: {verdict:?}");
 }
+
+/// Z3 differential at widths 7..=16, beyond the brute-force oracle's range. Covers
+/// the multiplier and divider circuits at word sizes where a wrong encoding can no
+/// longer be enumerated. Every decided answer must match Z3 and be kernel-accepted.
+/// No-op without `z3`.
+#[test]
+fn differential_bv_wide_vs_z3_when_available() {
+    bv_wide_vs_z3(0x71de_b175, 80);
+}
+
+/// Long run: `cargo test --release -- --ignored bv_wide_vs_z3_long`.
+#[test]
+#[ignore = "long-running soundness sweep"]
+fn bv_wide_vs_z3_long() {
+    bv_wide_vs_z3(0x5eed_71de, 4000);
+}
+
+fn bv_wide_vs_z3(seed: u64, cases: u32) {
+    if !z3_present() {
+        eprintln!("z3 not found on PATH; skipping wide BV differential test");
+        return;
+    }
+
+    let mut rng = Lcg(seed);
+    let mut compared = 0u32;
+    let mut unknown = 0u32;
+    for case in 0..cases {
+        let width = 7 + rng.below(10) as u8;
+        let vars = 1 + rng.below(2);
+        let (t1, t2, assertion) = if rng.below(3) == 0 {
+            // Targeted: pin one multiplier or divider result to a constant. A wrong
+            // circuit gives a different value, which random terms rarely expose.
+            let x = BvTerm::var(0, width).expect("width 7..=16");
+            let c = BvTerm::constant(width, u128::from(rng.next()) & crate_mask(width))
+                .expect("width 7..=16");
+            let k = BvTerm::constant(width, u128::from(rng.next()) & crate_mask(width))
+                .expect("width 7..=16");
+            let op = match rng.below(3) {
+                0 => BvTerm::mul(x, c),
+                1 => BvTerm::udiv(x, c),
+                _ => BvTerm::urem(x, c),
+            }
+            .expect("same-width operands");
+            let assertion = BvAssertion::Eq(op.clone(), k.clone());
+            (op, k, assertion)
+        } else {
+            let t1 = gen_bv_term(&mut rng, vars, width, 2);
+            let t2 = gen_bv_term(&mut rng, vars, width, 2);
+            let assertion = match rng.below(3) {
+                0 => BvAssertion::Eq(t1.clone(), t2.clone()),
+                1 => BvAssertion::Ult(t1.clone(), t2.clone()),
+                _ => BvAssertion::Slt(t1.clone(), t2.clone()),
+            };
+            (t1, t2, assertion)
+        };
+
+        let mut decls: Vec<(u32, u8)> = Vec::new();
+        collect_bv_vars(&t1, &mut decls);
+        collect_bv_vars(&t2, &mut decls);
+
+        let mut smt2 = String::from(
+            "(set-logic QF_BV)
+",
+        );
+        for &(id, w) in &decls {
+            smt2.push_str(&format!(
+                "(declare-fun x{}w{} () (_ BitVec {}))
+",
+                id, w, w
+            ));
+        }
+        smt2.push_str(&bv_assertion_to_smt2(&assertion));
+        smt2.push_str(
+            "(check-sat)
+",
+        );
+
+        let z3_claim = match run_z3(&smt2) {
+            Some(c) => c,
+            None => continue,
+        };
+        let assertions = [assertion];
+        let (claim, verdict) = solve_and_check_bv(vars, &assertions, 50_000_000);
+        if claim == SolveResult::Unknown {
+            unknown += 1;
+            continue;
+        }
+        compared += 1;
+        assert_eq!(
+            claim, z3_claim,
+            "disagreement with Z3 on wide BV problem (case {}):
+{}",
+            case, smt2
+        );
+        assert!(
+            verdict.is_accept(),
+            "checker did not Accept the wide BV verdict vs Z3: {:?}",
+            verdict
+        );
+    }
+    eprintln!("wide BV differential compared {compared} decided cases, {unknown} unknown");
+    // A wrong model is downgraded to Unknown by the engine's self-check, so the
+    // comparison would silently skip it. Too many Unknowns hides such bugs.
+    assert!(
+        unknown * 10 <= cases,
+        "too many undecided wide BV cases: {unknown} of {cases}"
+    );
+}
