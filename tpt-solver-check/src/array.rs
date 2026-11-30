@@ -17,7 +17,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use tpt_solver_core::array::{
-    ArrAssertion, ArrayExpr, ArrayModel, AxFact, ConcreteArray, Disequality, ElemExpr,
+    ArrAssertion, ArrayExpr, ArrayModel, AxCertificate, AxFact, ConcreteArray, Disequality,
+    ElemExpr,
 };
 
 /// Maximum accepted term depth; deeper inputs are [`Outcome::Inconclusive`].
@@ -333,6 +334,7 @@ fn apply(k: &mut KernelAx, f: &AxFact, assertions: &[ArrAssertion]) -> Option<bo
             }
             Some(true)
         }
+        AxFact::Extensionality { .. } | AxFact::SplitOnEquality { .. } => None,
         AxFact::CongruentSelects { left, right } => {
             let ((al, jl), (ar, jr)) = (sel_parts(left)?, sel_parts(right)?);
             let lc = k.ie(left, 0)?;
@@ -365,16 +367,145 @@ fn asserted_distinct(assertions: &[ArrAssertion], clash: &Disequality) -> bool {
     })
 }
 
+/// Whether element variable `id` occurs in `e`. Depth beyond [`MAX_DEPTH`] counts as
+/// occurring, so the caller refuses the certificate rather than guess.
+fn elem_mentions(e: &ElemExpr, id: u32, d: u32) -> bool {
+    if d > MAX_DEPTH {
+        return true;
+    }
+    match e {
+        ElemExpr::Var(v) => *v == id,
+        ElemExpr::Const(_) => false,
+        ElemExpr::Select(a, i) => arr_mentions(a, id, d + 1) || elem_mentions(i, id, d + 1),
+    }
+}
+
+/// [`elem_mentions`] for array terms.
+fn arr_mentions(a: &ArrayExpr, id: u32, d: u32) -> bool {
+    if d > MAX_DEPTH {
+        return true;
+    }
+    match a {
+        ArrayExpr::AVar(_) => false,
+        ArrayExpr::ConstArray(v) => elem_mentions(v, id, d + 1),
+        ArrayExpr::Store(b, i, v) => {
+            arr_mentions(b, id, d + 1) || elem_mentions(i, id, d + 1) || elem_mentions(v, id, d + 1)
+        }
+    }
+}
+
+/// Validate one extensionality fact and return its witness disequality. The pair
+/// must be an asserted `ArraysDistinct` (either orientation), the index must be an
+/// element variable that no input assertion mentions, and no other witness may use
+/// it. Then any model of the input extends with the witness value.
+fn witness_pair(
+    assertions: &[ArrAssertion],
+    f: &AxFact,
+    used: &mut Vec<u32>,
+) -> Option<(ElemExpr, ElemExpr)> {
+    let AxFact::Extensionality { left, right, index } = f else {
+        return None;
+    };
+    let ElemExpr::Var(id) = index else {
+        return None;
+    };
+    let asserted = assertions.iter().any(|a| match a {
+        ArrAssertion::ArraysDistinct(x, y) => {
+            (x == left && y == right) || (x == right && y == left)
+        }
+        _ => false,
+    });
+    if !asserted || used.contains(id) {
+        return None;
+    }
+    let mentioned = assertions.iter().any(|a| match a {
+        ArrAssertion::ElemsEqual(l, r) | ArrAssertion::ElemsDistinct(l, r) => {
+            elem_mentions(l, *id, 0) || elem_mentions(r, *id, 0)
+        }
+        ArrAssertion::ArraysEqual(l, r) | ArrAssertion::ArraysDistinct(l, r) => {
+            arr_mentions(l, *id, 0) || arr_mentions(r, *id, 0)
+        }
+    });
+    if mentioned {
+        return None;
+    }
+    used.push(*id);
+    Some((
+        ElemExpr::select(left.clone(), index.clone()),
+        ElemExpr::select(right.clone(), index.clone()),
+    ))
+}
+
 /// Replay an UNSAT certificate against the original assertions.
+///
+/// Witnesses are validated first and extend the assertions with their disequalities.
+/// A single top-level split is accepted only if both branches refute; otherwise the
+/// facts are replayed as one closure.
+pub fn check_ax_unsat(assertions: &[ArrAssertion], cert: &AxCertificate) -> Outcome {
+    let mut ext: Vec<ArrAssertion> = assertions.to_vec();
+    let mut used: Vec<u32> = Vec::new();
+    let mut rest: Vec<AxFact> = Vec::new();
+    for f in &cert.facts {
+        match f {
+            AxFact::Extensionality { .. } => match witness_pair(assertions, f, &mut used) {
+                Some((x, y)) => ext.push(ArrAssertion::ElemsDistinct(x, y)),
+                None => return Outcome::Reject,
+            },
+            other => rest.push(other.clone()),
+        }
+    }
+    let rest_cert = AxCertificate {
+        facts: rest,
+        clash: cert.clash.clone(),
+    };
+    if let [AxFact::SplitOnEquality {
+        i,
+        j,
+        equal,
+        distinct,
+    }] = rest_cert.facts.as_slice()
+    {
+        if rest_cert.clash.is_some() {
+            return Outcome::Reject;
+        }
+        let mut eq_assertions = ext.clone();
+        eq_assertions.push(ArrAssertion::ElemsEqual(i.clone(), j.clone()));
+        let mut neq_assertions = ext;
+        neq_assertions.push(ArrAssertion::ElemsDistinct(i.clone(), j.clone()));
+        let a = refute(&eq_assertions, equal);
+        let b = refute(&neq_assertions, distinct);
+        return combine_branches(a, b);
+    }
+    refute(&ext, &rest_cert)
+}
+
+/// Accept only when both branch refutations are accepted.
+fn combine_branches(a: Outcome, b: Outcome) -> Outcome {
+    if a.is_accept() && b.is_accept() {
+        Outcome::Accept
+    } else if a.is_reject() || b.is_reject() {
+        Outcome::Reject
+    } else {
+        Outcome::Inconclusive
+    }
+}
+
+/// Replay one closure refutation over `assertions`. Splits and witnesses are not
+/// allowed here: the caller has already handled them.
 ///
 /// [`Outcome::Accept`] iff the facts all validate locally and some element
 /// class ends holding two distinct constants; [`Outcome::Reject`] when every
 /// fact applies cleanly but no contradiction is reached (an engine bug
 /// signal); [`Outcome::Inconclusive`] on malformed terms or shapes.
-pub fn check_ax_unsat(
-    assertions: &[ArrAssertion],
-    cert: &tpt_solver_core::array::AxCertificate,
-) -> Outcome {
+fn refute(assertions: &[ArrAssertion], cert: &AxCertificate) -> Outcome {
+    if cert.facts.iter().any(|f| {
+        matches!(
+            f,
+            AxFact::Extensionality { .. } | AxFact::SplitOnEquality { .. }
+        )
+    }) {
+        return Outcome::Reject;
+    }
     let mut k = KernelAx::new();
     for a in assertions {
         let ok = match a {

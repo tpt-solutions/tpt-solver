@@ -275,6 +275,33 @@ pub enum AxFact {
         /// Right `select` term.
         right: ElemExpr,
     },
+    /// Skolem extensionality. For an asserted `ArraysDistinct(left, right)`, the
+    /// element variable `index` (fresh: no input assertion mentions it) witnesses
+    /// `select(left, index) != select(right, index)`. Any model of the input
+    /// extends with such a witness, so this extra disequality is sound. Only valid
+    /// at the top level of a certificate.
+    Extensionality {
+        /// Left array of the asserted array disequality.
+        left: ArrayExpr,
+        /// Right array of the asserted array disequality.
+        right: ArrayExpr,
+        /// The fresh element variable, `ElemExpr::Var`.
+        index: ElemExpr,
+    },
+    /// A case split on whether `i = j`. The problem is UNSAT if it is UNSAT with
+    /// `i = j` added (`equal`) and UNSAT with `i != j` added (`distinct`). Only
+    /// valid as the single top-level fact of a certificate, and its branches may
+    /// not split again.
+    SplitOnEquality {
+        /// Left index term.
+        i: ElemExpr,
+        /// Right index term.
+        j: ElemExpr,
+        /// Refutation of the problem with `i = j` added.
+        equal: AxCertificate,
+        /// Refutation of the problem with `i != j` added.
+        distinct: AxCertificate,
+    },
 }
 
 /// The disequality that the derivation contradicts: its two sides end up in one
@@ -529,6 +556,8 @@ fn apply_fact(cl: &mut Closure, f: &AxFact, diseqs: &[(usize, usize)]) -> bool {
             apply_sel_store_walk(cl, select, inner, diseqs)
         }
         AxFact::CongruentSelects { left, right } => apply_congruent_selects(cl, left, right),
+        // Only produced at the top level by `solve_arrays`, never replayed here.
+        AxFact::Extensionality { .. } | AxFact::SplitOnEquality { .. } => false,
     }
 }
 
@@ -721,6 +750,103 @@ fn replay_clash(
     hit.map(Some)
 }
 
+/// Largest element-variable id mentioned by an element term (`top`), or `None`
+/// when the term is deeper than [`MAX_DEPTH`].
+fn elem_top(e: &ElemExpr, top: &mut Option<u32>, d: u32) -> Option<()> {
+    if d > MAX_DEPTH {
+        return None;
+    }
+    match e {
+        ElemExpr::Var(v) => *top = Some(top.map_or(*v, |t| t.max(*v))),
+        ElemExpr::Const(_) => {}
+        ElemExpr::Select(a, i) => {
+            arr_top(a, top, d + 1)?;
+            elem_top(i, top, d + 1)?;
+        }
+    }
+    Some(())
+}
+
+/// [`elem_top`] for array terms.
+fn arr_top(a: &ArrayExpr, top: &mut Option<u32>, d: u32) -> Option<()> {
+    if d > MAX_DEPTH {
+        return None;
+    }
+    match a {
+        ArrayExpr::AVar(_) => {}
+        ArrayExpr::ConstArray(v) => elem_top(v, top, d + 1)?,
+        ArrayExpr::Store(b, i, v) => {
+            arr_top(b, top, d + 1)?;
+            elem_top(i, top, d + 1)?;
+            elem_top(v, top, d + 1)?;
+        }
+    }
+    Some(())
+}
+
+/// First element-variable id that no assertion mentions and that is at least
+/// `evar_count`. Witness indices are drawn from here upward, so they are fresh.
+fn witness_base(evar_count: u32, assertions: &[ArrAssertion]) -> Option<u32> {
+    let mut top: Option<u32> = None;
+    for a in assertions {
+        match a {
+            ArrAssertion::ElemsEqual(l, r) | ArrAssertion::ElemsDistinct(l, r) => {
+                elem_top(l, &mut top, 0)?;
+                elem_top(r, &mut top, 0)?;
+            }
+            ArrAssertion::ArraysEqual(l, r) | ArrAssertion::ArraysDistinct(l, r) => {
+                arr_top(l, &mut top, 0)?;
+                arr_top(r, &mut top, 0)?;
+            }
+        }
+    }
+    let used = match top {
+        None => 0,
+        Some(t) => t.checked_add(1)?,
+    };
+    Some(evar_count.max(used))
+}
+
+/// Extend the problem with one witness per asserted array disequality: the
+/// disequality `select(l, k) != select(r, k)` for a fresh `k`. Returns the extended
+/// assertions, the matching [`AxFact::Extensionality`] facts, and the number of
+/// element-variable ids in use afterwards.
+fn with_witnesses(
+    evar_count: u32,
+    assertions: &[ArrAssertion],
+) -> Option<(Vec<ArrAssertion>, Vec<AxFact>, u32)> {
+    let mut next = witness_base(evar_count, assertions)?;
+    let mut ext = assertions.to_vec();
+    let mut facts = Vec::new();
+    for a in assertions {
+        if let ArrAssertion::ArraysDistinct(l, r) = a {
+            let index = ElemExpr::Var(next);
+            next = next.checked_add(1)?;
+            ext.push(ArrAssertion::ElemsDistinct(
+                ElemExpr::select(l.clone(), index.clone()),
+                ElemExpr::select(r.clone(), index.clone()),
+            ));
+            facts.push(AxFact::Extensionality {
+                left: l.clone(),
+                right: r.clone(),
+                index,
+            });
+        }
+    }
+    Some((ext, facts, next))
+}
+
+/// Result of one closure pass: a model, a refutation, or no conclusion together
+/// with the index pairs whose distinctness it could not establish.
+enum Core {
+    Sat(ArrayModel),
+    Unsat(AxCertificate),
+    Stuck(Vec<(ElemExpr, ElemExpr)>),
+}
+
+/// Most index pairs tried for a case split, to bound the search.
+const MAX_SPLIT_PAIRS: usize = 8;
+
 /// Decide a conjunction of ground array equalities.
 ///
 /// Returns `None` when malformed, too deep, or out of fuel — surfaced
@@ -732,6 +858,91 @@ pub fn solve_arrays(
     fuel_budget: u64,
 ) -> Option<AxOutcome> {
     let mut fuel = crate::fuel::Fuel::new(fuel_budget);
+    let (ext, witness_facts, total) = with_witnesses(evar_count, assertions)?;
+    match solve_core(avar_count, total, &ext, &mut fuel)? {
+        Core::Sat(mut model) => {
+            model.elems.truncate(evar_count as usize);
+            Some(AxOutcome::Sat(model))
+        }
+        Core::Unsat(cert) => {
+            let mut facts = witness_facts;
+            facts.extend(cert.facts);
+            Some(AxOutcome::Unsat(AxCertificate {
+                facts,
+                clash: cert.clash,
+            }))
+        }
+        Core::Stuck(pending) => {
+            // Case split on the index pairs whose distinctness the closure could
+            // not establish. Both branches must refute, or the answer is undecided.
+            let mut tried: Vec<(ElemExpr, ElemExpr)> = Vec::new();
+            for (i, j) in pending {
+                if tried.len() >= MAX_SPLIT_PAIRS {
+                    break;
+                }
+                if tried.contains(&(i.clone(), j.clone()))
+                    || tried.contains(&(j.clone(), i.clone()))
+                {
+                    continue;
+                }
+                tried.push((i.clone(), j.clone()));
+                let eq_extra = ArrAssertion::ElemsEqual(i.clone(), j.clone());
+                let Some(equal) = refute_with(avar_count, total, &ext, eq_extra, &mut fuel) else {
+                    continue;
+                };
+                let neq_extra = ArrAssertion::ElemsDistinct(i.clone(), j.clone());
+                let Some(distinct) = refute_with(avar_count, total, &ext, neq_extra, &mut fuel)
+                else {
+                    continue;
+                };
+                let mut facts = witness_facts;
+                facts.push(AxFact::SplitOnEquality {
+                    i,
+                    j,
+                    equal,
+                    distinct,
+                });
+                return Some(AxOutcome::Unsat(AxCertificate { facts, clash: None }));
+            }
+            // No split refuted. Fall back to the input alone: its model is checked
+            // against the input assertions, so it needs no witness.
+            match solve_core(avar_count, evar_count, assertions, &mut fuel)? {
+                Core::Sat(mut model) => {
+                    model.elems.truncate(evar_count as usize);
+                    Some(AxOutcome::Sat(model))
+                }
+                Core::Unsat(cert) => Some(AxOutcome::Unsat(cert)),
+                Core::Stuck(_) => None,
+            }
+        }
+    }
+}
+
+/// Refutation of `ext` plus one extra assertion, or `None` if that branch is not
+/// refuted (satisfiable, undecided, or out of fuel).
+fn refute_with(
+    avar_count: u32,
+    total: u32,
+    ext: &[ArrAssertion],
+    extra: ArrAssertion,
+    fuel: &mut crate::fuel::Fuel,
+) -> Option<AxCertificate> {
+    let mut branch = ext.to_vec();
+    branch.push(extra);
+    match solve_core(avar_count, total, &branch, fuel)? {
+        Core::Unsat(cert) => Some(cert),
+        Core::Sat(_) | Core::Stuck(_) => None,
+    }
+}
+
+/// One closure pass over `assertions` (witnesses already included).
+fn solve_core(
+    avar_count: u32,
+    evar_count: u32,
+    assertions: &[ArrAssertion],
+    fuel: &mut crate::fuel::Fuel,
+) -> Option<Core> {
+    let mut pending: Vec<(ElemExpr, ElemExpr)> = Vec::new();
     let mut cl = Closure::new();
     for _ in 0..evar_count {
         cl.evar_cell.push(None);
@@ -834,7 +1045,12 @@ pub fn solve_arrays(
                         }
                     } else if !distinct_classes(&mut cl, &diseqs, ic, jc) {
                         // Distinctness is not entailed, so the walk would be unsound:
-                        // leave this select open.
+                        // leave this select open, and offer the pair for a case split.
+                        if let (Some(ti), Some(tj)) =
+                            (cl.eterm.get(&ic).cloned(), cl.eterm.get(&jc).cloned())
+                        {
+                            pending.push((ti, tj));
+                        }
                     } else {
                         let (Some(st), Some(bt), Some(jt)) = (
                             literal_select(&cl, prep, jc),
@@ -889,7 +1105,7 @@ pub fn solve_arrays(
     if clash {
         let hit = replay_clash(&mut cl, &forced, &facts, &diseqs)?;
         let clash_term = hit.map(|i| diseq_terms[i].clone());
-        return Some(AxOutcome::Unsat(AxCertificate {
+        return Some(Core::Unsat(AxCertificate {
             facts,
             clash: clash_term,
         }));
@@ -905,7 +1121,10 @@ pub fn solve_arrays(
             reg.insert((a, j), c);
         }
     }
-    build_model(&mut cl, avar_count, evar_count, &selects, &reg, assertions).map(AxOutcome::Sat)
+    match build_model(&mut cl, avar_count, evar_count, &selects, &reg, assertions) {
+        Some(model) => Some(Core::Sat(model)),
+        None => Some(Core::Stuck(pending)),
+    }
 }
 
 /// The literal `select(A, J)` a fact must name, where `A` is the canonical array term

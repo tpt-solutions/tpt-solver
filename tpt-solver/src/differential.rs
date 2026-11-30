@@ -772,11 +772,10 @@ fn differential_array_vs_z3_when_available() {
         }
     }
     eprintln!("AX differential: {undecided} of 40 undecided");
-    // Ratchet: an undecided case is skipped, not compared. Until Skolem
-    // extensionality lands (todo.md Phase 9c), most cases are undecided; this
-    // floor stops the comparison from quietly shrinking further.
+    // Ratchet: an undecided case is skipped, not compared, so the count must not
+    // grow. Lower it as the decided rate improves (todo.md, Phase 9c).
     assert!(
-        undecided <= 37,
+        undecided <= 35,
         "AX differential compared fewer cases: {undecided} of 40 undecided"
     );
 }
@@ -1224,4 +1223,26 @@ fn bv_wide_vs_z3(seed: u64, cases: u32) {
         unknown * 10 <= cases,
         "too many undecided wide BV cases: {unknown} of {cases}"
     );
+}
+
+/// Regression for the index case split: `a != store(a, v, select(a, v))` with
+/// `v = 2` is UNSAT, because writing back the value a array already holds changes
+/// nothing. The engine needs a witness plus a split on the witness index, and the
+/// kernel must accept the resulting certificate.
+#[test]
+fn ax_index_split_is_decided_and_accepted() {
+    use tpt_solver_core::array::{ArrAssertion, ArrayExpr, ElemExpr};
+    let a = || ArrayExpr::avar(0);
+    let v = || ElemExpr::var(0);
+    let sel_a = |i: ElemExpr| ElemExpr::select(a(), i);
+    let asserts = vec![
+        ArrAssertion::ElemsEqual(v(), ElemExpr::konst(2)),
+        ArrAssertion::ArraysDistinct(
+            a(),
+            ArrayExpr::store(a(), v(), sel_a(v())),
+        ),
+    ];
+    let (claim, verdict) = solve_and_check_arrays(1, 1, &asserts, 200_000);
+    assert_eq!(claim, SolveResult::Unsat);
+    assert!(verdict.is_accept(), "kernel refused the split: {verdict:?}");
 }

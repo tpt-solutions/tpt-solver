@@ -518,9 +518,19 @@ QF_AX problems return `unknown` after the fix. Design options:
       index. Example: `a = store(a, 2, select(a, 2))` shows `a` is unchanged only in the
       branch where the index is 2. The engine has no case split, so extensionality
       alone cannot decide them.
-- [ ] Decide how to add index case splits. Options: (1) a branching certificate, one
-      sub-derivation per branch of `i = j` / `i != j`, with the checker validating every
-      branch and a tree format; (2) keep the flat certificate and add an
-      `AxFact::SplitOnEquality { i, j }` that the checker expands into both branches
-      itself. Option 2 keeps the format flat and changes less, but adds a second
-      replay. Needs a choice before implementation.
+- [x] Index case splits, option 2 (flat split fact). Implemented as
+      `AxFact::SplitOnEquality { i, j, equal, distinct }`: the problem is UNSAT if it
+      is UNSAT with `i = j` added and UNSAT with `i != j` added. Each branch is a
+      full refutation, checked by the same closure checker, with no nested splits.
+      Witnesses from `ArraysDistinct` are validated once at the top level and become
+      extra `ElemsDistinct` assertions. If no split refutes, the engine falls back to
+      the input alone, so a satisfiable answer does not depend on the witness.
+      Result: AX differential 37 of 40 undecided before, 35 after. The ratchet is now
+      35. The witness oracle (300 cases) passes.
+- [ ] Remaining AX undecided cases involve several array variables and array
+      equalities whose sides are stores (for example
+      `ArraysEqual(store(store(a1, 2, 2), v, sel(a0, v)), a0)`). Those need reasoning
+      about array equality through stores, and more than one split pair. Next:
+      measure which shape is most common among the 35, then add the rule for it.
+- [ ] Each AX split branch currently costs a full closure pass. Watch the fuel use
+      on the wide AX generator before raising the case count.
