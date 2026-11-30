@@ -507,7 +507,20 @@ QF_AX problems return `unknown` after the fix. Design options:
 - **Recommendation:** Skolem extensionality first. It is the smaller change, keeps
   the certificate flat, and covers `ArraysDistinct`. The case split can follow if
   benchmarks show it is needed.
-- [ ] Write the Skolem extensionality rule in the checker and the engine, with a
-      Z3 differential and the witness oracle covering it.
-- [ ] Measure the `unknown` rate on the `ax_decided_answers_are_always_kernel_accepted`
-      generator before and after, and record it here.
+- [x] Measured: the AX differential (`differential_array_vs_z3_when_available`) was
+      37 of 40 undecided. The skipped cases were not compared with Z3, so the earlier
+      "all match Z3" result covered only 3 cases. A ratchet now fails the test if more
+      than 37 are undecided.
+- [x] Skolem extensionality prototype: one fresh witness index per asserted
+      `ArraysDistinct`, with the checker validating each witness against the input.
+      Result: no change at all (still 37 of 40 undecided), so it was reverted.
+      Reason: the undecided cases need a case split on whether an index equals a store
+      index. Example: `a = store(a, 2, select(a, 2))` shows `a` is unchanged only in the
+      branch where the index is 2. The engine has no case split, so extensionality
+      alone cannot decide them.
+- [ ] Decide how to add index case splits. Options: (1) a branching certificate, one
+      sub-derivation per branch of `i = j` / `i != j`, with the checker validating every
+      branch and a tree format; (2) keep the flat certificate and add an
+      `AxFact::SplitOnEquality { i, j }` that the checker expands into both branches
+      itself. Option 2 keeps the format flat and changes less, but adds a second
+      replay. Needs a choice before implementation.

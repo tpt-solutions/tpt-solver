@@ -683,6 +683,7 @@ fn differential_array_vs_z3_when_available() {
     }
 
     let mut rng = Lcg(0x0a11_ace5);
+    let mut undecided = 0u32;
     for case in 0..40u32 {
         let navars = 1 + rng.below(2);
         let nevars = 1 + rng.below(2);
@@ -754,6 +755,9 @@ fn differential_array_vs_z3_when_available() {
         // `Unknown` is an honest "could not decide": the engine does no
         // extensionality, so array equalities that differ only at an index no
         // select reads stay undecided. Only a definite verdict must match Z3.
+        if claim == SolveResult::Unknown {
+            undecided += 1;
+        }
         if claim != SolveResult::Unknown {
             assert_eq!(
                 claim, z3_claim,
@@ -767,6 +771,14 @@ fn differential_array_vs_z3_when_available() {
             );
         }
     }
+    eprintln!("AX differential: {undecided} of 40 undecided");
+    // Ratchet: an undecided case is skipped, not compared. Until Skolem
+    // extensionality lands (todo.md Phase 9c), most cases are undecided; this
+    // floor stops the comparison from quietly shrinking further.
+    assert!(
+        undecided <= 37,
+        "AX differential compared fewer cases: {undecided} of 40 undecided"
+    );
 }
 
 /// Offline guard for the QF_AX serialization: emitted scripts must round-trip
