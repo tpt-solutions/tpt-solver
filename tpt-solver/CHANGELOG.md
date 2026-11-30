@@ -5,6 +5,27 @@ All notable changes to the `tpt-solver` crate are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+The suite-wide changes are listed in the [root changelog](../CHANGELOG.md). This section covers
+the parts that are specific to this crate.
+
+### Added
+
+- **Bit-vector front end.** SMT-LIB2 accepts `bvmul`, `bvudiv`, `bvurem`, and `bvslt`.
+- **Z3 differential for QF_BV** at widths 7 to 16, run in CI, so bit-vector answers are
+  compared with an independent solver.
+- **QF_AX search in the reference solver.** The array path now uses the strengthened model search
+  and the index case splits of the core engine.
+- **Array differential ratchet.** The count of undecided array cases is recorded and may only go
+  down.
+
+### Fixed
+
+- **Unsound store walk** in the QF_AX path.
+- **RUP checking of repeated and tautological literals.**
+- **Acceptance of UNSAT formulas that contain an empty clause.**
+
 ## [0.1.0] — 2026-08-31
 
 Initial public workspace release of the three-crate `tpt-solver` suite.
