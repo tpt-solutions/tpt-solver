@@ -549,6 +549,10 @@ QF_AX problems return `unknown` after the fix. Design options:
       Adding index terms of the input as candidate pairs helped: cap 4 gives 17, cap 8
       gives 12, cap 12 gives 11. Cap 8 is the default (at most 256 closure passes per
       problem, and the search stops at the first model). Cap 12 would be up to 4096.
+- [x] Tried two search orders for the pair choices. Single and paired equalities over
+      all candidates: 13 undecided, worse. All subsets of the first 8 candidates, cheapest
+      first: 11 undecided, the same cost as before (at most 256 passes), so it is kept.
+      The gain from subset size 3 and up is what remains to be explained.
 - [ ] The 11 remaining cases are self-referential: an array equal to a store over its
       own entries, where a model needs element values to coincide in a way that no
       single pair of index terms gives. Next: a bounded search over small element

@@ -972,12 +972,18 @@ pub fn solve_arrays(
                     pairs.push((i, j));
                 }
             }
-            for mask in 0..(1usize << pairs.len()) {
+            // Choices of at most two equalities, cheapest first.
+            let mut choices: Vec<Vec<usize>> = Vec::new();
+            let n = pairs.len().min(8);
+            for mask in 0usize..(1 << n) {
+                choices.push((0..n).filter(|b| mask & (1 << b) != 0).collect());
+            }
+            choices.sort_by_key(|c| c.len());
+            for chosen in choices {
                 let mut extended = assertions.to_vec();
-                for (bit, (i, j)) in pairs.iter().enumerate() {
-                    if mask & (1 << bit) != 0 {
-                        extended.push(ArrAssertion::ElemsEqual(i.clone(), j.clone()));
-                    }
+                for &p in &chosen {
+                    let (i, j) = &pairs[p];
+                    extended.push(ArrAssertion::ElemsEqual(i.clone(), j.clone()));
                 }
                 if let Core::Sat(mut model) =
                     solve_core(avar_count, evar_count, &extended, &mut fuel)?
