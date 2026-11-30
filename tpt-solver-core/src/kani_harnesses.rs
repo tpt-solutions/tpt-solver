@@ -47,7 +47,8 @@ fn kani_fuel_burn_drains() {
 #[kani::proof]
 fn kani_lit_packing_roundtrip() {
     let raw: u32 = kani::any();
-    kani::assume(raw != 0);
+    // Literals pack the variable into 31 bits; `Lit::new` panics above `MAX_VAR`.
+    kani::assume(raw != 0 && raw <= Lit::<()>::MAX_VAR);
     let v: VarId = VarId::from_nonzero(unsafe { NonZeroU32::new_unchecked(raw) });
     let pol: bool = kani::any();
     let l = Lit::new(v, pol);

@@ -115,10 +115,23 @@ impl<S> ClauseId<S> {
 impl<S> Lit<S> {
     const POLARITY_MASK: u32 = 1;
 
+    /// Largest variable index a literal can hold. The variable occupies the high
+    /// 31 bits of the packed `u32`, so indices at or above `2^31` would be silently
+    /// truncated by the shift.
+    pub const MAX_VAR: u32 = u32::MAX >> 1;
+
     /// Build a literal from a variable and a polarity.
+    ///
+    /// # Panics
+    /// If the variable's index exceeds [`Lit::MAX_VAR`].
     #[inline]
     pub fn new(var: VarId<S>, polarity: bool) -> Lit<S> {
-        let raw = (var.get() << 1) | u32::from(!polarity);
+        let index = var.get();
+        assert!(
+            index <= Self::MAX_VAR,
+            "variable index exceeds the literal packing limit (2^31 - 1)"
+        );
+        let raw = (index << 1) | u32::from(!polarity);
         Lit {
             raw,
             tag: PhantomData,
@@ -186,6 +199,22 @@ mod tests {
         assert_eq!(l.var(), v);
         assert!(!l.negate().is_positive());
         assert_eq!(l.negate().var(), v);
+    }
+
+    #[test]
+    fn lit_roundtrips_at_packing_limit() {
+        let v = VarId::<()>::new(Lit::<()>::MAX_VAR).unwrap();
+        let l = Lit::new(v, false);
+        assert_eq!(l.var(), v);
+        assert!(!l.is_positive());
+        assert_eq!(l.negate().negate(), l);
+    }
+
+    #[test]
+    #[should_panic(expected = "packing limit")]
+    fn lit_rejects_index_beyond_packing_limit() {
+        let v = VarId::<()>::new(Lit::<()>::MAX_VAR + 1).unwrap();
+        let _ = Lit::new(v, true);
     }
 
     #[test]
