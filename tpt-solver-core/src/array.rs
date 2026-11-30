@@ -847,6 +847,9 @@ enum Core {
 /// Most index pairs tried for a case split, to bound the search.
 const MAX_SPLIT_PAIRS: usize = 8;
 
+/// Most open index pairs whose equality a model search tries (2^n closure passes).
+const MAX_MODEL_PAIRS: usize = 4;
+
 /// Decide a conjunction of ground array equalities.
 ///
 /// Returns `None` when malformed, too deep, or out of fuel — surfaced
@@ -876,7 +879,7 @@ pub fn solve_arrays(
             // Case split on the index pairs whose distinctness the closure could
             // not establish. Both branches must refute, or the answer is undecided.
             let mut tried: Vec<(ElemExpr, ElemExpr)> = Vec::new();
-            for (i, j) in pending {
+            for (i, j) in pending.iter().cloned() {
                 if tried.len() >= MAX_SPLIT_PAIRS {
                     break;
                 }
@@ -904,16 +907,41 @@ pub fn solve_arrays(
                 });
                 return Some(AxOutcome::Unsat(AxCertificate { facts, clash: None }));
             }
-            // No split refuted. Fall back to the input alone: its model is checked
-            // against the input assertions, so it needs no witness.
-            match solve_core(avar_count, evar_count, assertions, &mut fuel)? {
-                Core::Sat(mut model) => {
-                    model.elems.truncate(evar_count as usize);
-                    Some(AxOutcome::Sat(model))
+            // No split refuted. Search for a model: the closure assumes every open
+            // index pair distinct, but a satisfying model may make some of them equal.
+            // Each choice adds the chosen equalities; the model is checked against
+            // the extended assertions, which imply the input, so it is valid for it.
+            let mut pairs: Vec<(ElemExpr, ElemExpr)> = Vec::new();
+            for (i, j) in pending.iter().cloned() {
+                let mut top: Option<u32> = None;
+                if elem_top(&i, &mut top, 0).is_none() || elem_top(&j, &mut top, 0).is_none() {
+                    continue;
                 }
-                Core::Unsat(cert) => Some(AxOutcome::Unsat(cert)),
-                Core::Stuck(_) => None,
+                if top.is_some_and(|t| t >= evar_count) {
+                    continue; // mentions a witness index, which the input does not have
+                }
+                if pairs.len() < MAX_MODEL_PAIRS
+                    && !pairs.contains(&(i.clone(), j.clone()))
+                    && !pairs.contains(&(j.clone(), i.clone()))
+                {
+                    pairs.push((i, j));
+                }
             }
+            for mask in 0..(1usize << pairs.len()) {
+                let mut extended = assertions.to_vec();
+                for (bit, (i, j)) in pairs.iter().enumerate() {
+                    if mask & (1 << bit) != 0 {
+                        extended.push(ArrAssertion::ElemsEqual(i.clone(), j.clone()));
+                    }
+                }
+                if let Core::Sat(mut model) =
+                    solve_core(avar_count, evar_count, &extended, &mut fuel)?
+                {
+                    model.elems.truncate(evar_count as usize);
+                    return Some(AxOutcome::Sat(model));
+                }
+            }
+            None
         }
     }
 }

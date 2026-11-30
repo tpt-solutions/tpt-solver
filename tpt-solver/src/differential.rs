@@ -781,7 +781,7 @@ fn differential_array_vs_z3_when_available() {
     // Ratchet: an undecided case is skipped, not compared, so the count must not
     // grow. Lower it as the decided rate improves (todo.md, Phase 9c).
     assert!(
-        undecided <= 28,
+        undecided <= 18,
         "AX differential compared fewer cases: {undecided} of 40 undecided"
     );
 }

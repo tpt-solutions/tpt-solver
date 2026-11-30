@@ -537,10 +537,16 @@ QF_AX problems return `unknown` after the fix. Design options:
       the index differs; store and base share a default group (union-find); the
       self-check still rejects any inconsistent model. The AX differential goes from 35
       to 28 undecided; the ratchet is 28.
-- [ ] The 28 remaining undecided cases fail in `build_model` with conflicting entries
-      (`push_conflict` on the downward flow, `inherit_conflict` between two bases). Either
-      the propagation is too strong, or element values give distinct index classes the
-      same value. Next: check one case by hand against Z3's model.
+- [x] Diagnosed the remaining conflicts by printing them. The model builder gives every
+      unmerged index class a distinct value. A satisfying model can make two of them
+      equal, and the builder cannot. The engine already records those open index pairs
+      (the walks it skipped). Fix: search over the equalities of up to 4 open pairs,
+      adding each chosen equality and building a model. The self-check runs against
+      the extended assertions, which imply the input, so any model accepted is valid.
+      The AX differential goes from 28 to 18 undecided; the ratchet is 18.
+- [ ] The 18 remaining undecided AX cases. Next: check whether they need more than 4
+      open pairs (raise MAX_MODEL_PAIRS and measure cost), or a different element
+      valuation than the one the closure fixes.
 - [ ] Remaining AX undecided cases involve several array variables and array
       equalities whose sides are stores (for example
       `ArraysEqual(store(store(a1, 2, 2), v, sel(a0, v)), a0)`). Those need reasoning
