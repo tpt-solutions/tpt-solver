@@ -4,6 +4,9 @@
 //! input family. The kernel is the only code whose verdicts the design trusts, so its
 //! guarantees are the ones worth proving.
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use crate::lra::check_farkas;
 use crate::lrat::{check_proof, LratProof, LratStep};
 use crate::sat::{check_model, Cnf, Model};
