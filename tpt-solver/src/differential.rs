@@ -757,6 +757,12 @@ fn differential_array_vs_z3_when_available() {
         // select reads stay undecided. Only a definite verdict must match Z3.
         if claim == SolveResult::Unknown {
             undecided += 1;
+            if undecided <= 4 {
+                eprintln!(
+                    "DBG3 case {case} z3={z3_claim:?} na={navars} ne={nevars}: {:?}",
+                    assertions
+                );
+            }
         }
         if claim != SolveResult::Unknown {
             assert_eq!(
@@ -775,7 +781,7 @@ fn differential_array_vs_z3_when_available() {
     // Ratchet: an undecided case is skipped, not compared, so the count must not
     // grow. Lower it as the decided rate improves (todo.md, Phase 9c).
     assert!(
-        undecided <= 35,
+        undecided <= 28,
         "AX differential compared fewer cases: {undecided} of 40 undecided"
     );
 }
@@ -1237,10 +1243,7 @@ fn ax_index_split_is_decided_and_accepted() {
     let sel_a = |i: ElemExpr| ElemExpr::select(a(), i);
     let asserts = vec![
         ArrAssertion::ElemsEqual(v(), ElemExpr::konst(2)),
-        ArrAssertion::ArraysDistinct(
-            a(),
-            ArrayExpr::store(a(), v(), sel_a(v())),
-        ),
+        ArrAssertion::ArraysDistinct(a(), ArrayExpr::store(a(), v(), sel_a(v()))),
     ];
     let (claim, verdict) = solve_and_check_arrays(1, 1, &asserts, 200_000);
     assert_eq!(claim, SolveResult::Unsat);

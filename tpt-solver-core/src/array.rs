@@ -1115,13 +1115,7 @@ fn solve_core(
     let selects: Vec<usize> = (0..cl.kinds.len())
         .filter(|&c| matches!(cl.kinds[c], Kind::Select(..)))
         .collect();
-    let mut reg: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    for c in 0..cl.kinds.len() {
-        if let Kind::Select(a, j) = cl.kinds[c] {
-            reg.insert((a, j), c);
-        }
-    }
-    match build_model(&mut cl, avar_count, evar_count, &selects, &reg, assertions) {
+    match build_model(&mut cl, avar_count, evar_count, &selects, assertions) {
         Some(model) => Some(Core::Sat(model)),
         None => Some(Core::Stuck(pending)),
     }
@@ -1189,7 +1183,6 @@ fn build_model(
     avar_count: u32,
     evar_count: u32,
     selects: &[usize],
-    sel_reg: &BTreeMap<(usize, usize), usize>,
     assertions: &[ArrAssertion],
 ) -> Option<ArrayModel> {
     let elem_val = elem_values(cl);
@@ -1208,63 +1201,141 @@ fn build_model(
         elems.push(v);
     }
 
-    // Required readings per root array cell: index-class-root -> value.
-    let mut req: BTreeMap<usize, BTreeMap<usize, u64>> = BTreeMap::new();
-    let mut resolved: BTreeMap<usize, ()> = BTreeMap::new();
-    let mut stack: Vec<usize> = selects.to_vec();
-    while let Some(s) = stack.pop() {
-        if resolved.contains_key(&s) {
-            continue;
+    // Array content per class root. A class gets entries from its reads (a `select`
+    // of any member at a known index) and its writes (a `store` member). A `store`
+    // class also inherits its base class's entries at every other index. Iterate to
+    // a fixpoint; the self-check below rejects any model that is not consistent.
+    let mut direct: BTreeMap<usize, BTreeMap<u64, u64>> = BTreeMap::new();
+    let mut bases: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut members: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut roots: BTreeSet<usize> = BTreeSet::new();
+    for c in 0..cl.kinds.len() {
+        match cl.kinds[c] {
+            Kind::Store(bc, ic, vc) => {
+                let root = cl.find(c);
+                let idx = *elem_val.get(&cl.find(ic))?;
+                let val = *elem_val.get(&cl.find(vc))?;
+                put_entry(&mut direct, root, idx, val)?;
+                let base = cl.find(bc);
+                bases.entry(root).or_default().push(base);
+                members
+                    .entry(root)
+                    .or_default()
+                    .push((cl.find(bc), cl.find(ic)));
+                roots.insert(root);
+                roots.insert(base);
+            }
+            Kind::AVar(_) | Kind::ConstArr(_) => {
+                roots.insert(cl.find(c));
+            }
+            Kind::EVar(_) | Kind::EConst(_) | Kind::Select(..) => {}
         }
+    }
+    // A read through a store, select(store(b, i, v), j), with j != i reads the base b
+    // at j. The closure may not have proved j != i, so the model must make the read
+    // agree with the value at j in the base. When j == i the value is v (merged).
+    for &s in selects {
         let Kind::Select(ac, jc) = cl.kinds[s] else {
             continue;
         };
-        let arr_term = cl.aterm.get(&ac).cloned()?;
-        match &arr_term {
-            ArrayExpr::AVar(_) => {
-                let ar = cl.find(ac);
-                let ir = cl.find(jc);
-                let v = *elem_val.get(&cl.find(s))?;
-                req.entry(ar).or_default().insert(ir, v);
-                resolved.insert(s, ());
+        let root = cl.find(ac);
+        let jv = *elem_val.get(&cl.find(jc))?;
+        let sv = *elem_val.get(&cl.find(s))?;
+        for &(base, ic) in members.get(&root).into_iter().flatten() {
+            if *elem_val.get(&cl.find(ic))? != jv {
+                put_entry(&mut direct, base, jv, sv)?;
+                roots.insert(base);
             }
-            ArrayExpr::ConstArray(_) => {
-                resolved.insert(s, ());
-            }
-            ArrayExpr::Store(bt, it, _vt) => {
-                let bc = *cl.ak.get(bt.as_ref())?;
-                let ic = cl.ek.get(it.as_ref()).copied()?;
-                if cl.find(ic) == cl.find(jc) {
-                    resolved.insert(s, ());
-                } else {
-                    let s2 = *sel_reg.get(&(bc, jc))?;
-                    if resolved.contains_key(&s2) {
-                        resolved.insert(s, ());
-                    } else {
-                        stack.push(s);
-                        stack.push(s2);
+        }
+    }
+    // Reads of array variables, and reads through a store's base, are direct entries.
+    for &s in selects {
+        let Kind::Select(ac, jc) = cl.kinds[s] else {
+            continue;
+        };
+        let root = cl.find(ac);
+        let idx = *elem_val.get(&cl.find(jc))?;
+        let val = *elem_val.get(&cl.find(s))?;
+        put_entry(&mut direct, root, idx, val)?;
+        roots.insert(root);
+    }
+
+    let mut content: BTreeMap<usize, BTreeMap<u64, u64>> = BTreeMap::new();
+    let limit = roots.len() + 2;
+    let mut converged = false;
+    for _ in 0..limit {
+        let mut changed = false;
+        // Downward flow: a store class and its base agree at every index the store
+        // does not write, so each class entry is also a requirement on the bases.
+        let mut pushes: Vec<(usize, u64, u64)> = Vec::new();
+        for (&root, mem) in &members {
+            let Some(entries) = content.get(&root) else {
+                continue;
+            };
+            for &(base, ic) in mem {
+                let wi = *elem_val.get(&ic)?;
+                for (&j, &v) in entries {
+                    if j != wi {
+                        pushes.push((base, j, v));
                     }
                 }
             }
         }
+        for (base, j, v) in pushes {
+            let fresh = !direct.get(&base).is_some_and(|m| m.contains_key(&j));
+            put_entry(&mut direct, base, j, v)?;
+            if fresh {
+                changed = true;
+            }
+        }
+        for &root in &roots {
+            let own = direct.get(&root).cloned().unwrap_or_default();
+            let mut inherited: BTreeMap<u64, u64> = BTreeMap::new();
+            for b in bases.get(&root).into_iter().flatten() {
+                for (&i, &v) in content.get(b).into_iter().flatten() {
+                    if own.contains_key(&i) {
+                        continue; // a direct write at this index wins
+                    }
+                    match inherited.get(&i) {
+                        Some(&old) if old != v => return None,
+                        _ => {
+                            inherited.insert(i, v);
+                        }
+                    }
+                }
+            }
+            let mut merged = own;
+            for (i, v) in inherited {
+                merged.entry(i).or_insert(v);
+            }
+            if content.get(&root) != Some(&merged) {
+                content.insert(root, merged);
+                changed = true;
+            }
+        }
+        if !changed {
+            converged = true;
+            break;
+        }
+    }
+    if !converged {
+        return None;
     }
 
     // Materialize arrays. Array-equal variables share a class root, so they share
     // default and content.
     let mut arrays: Vec<ConcreteArray> = Vec::with_capacity(avar_count as usize);
     for id in 0..avar_count as usize {
-        let mut entries_map: BTreeMap<u64, u64> = BTreeMap::new();
-        let mut default = 0;
-        if let Some(Some(cell)) = cl.avar_cell.get(id).copied() {
-            let r = cl.find(cell);
-            default = *arr_default.get(&r)?;
-            if let Some(m) = req.get(&r) {
-                for (ir, v) in m {
-                    let index_value = *elem_val.get(ir)?;
-                    entries_map.insert(index_value, *v);
-                }
+        let (default, entries_map) = match cl.avar_cell.get(id).copied().flatten() {
+            Some(cell) => {
+                let r = cl.find(cell);
+                (
+                    *arr_default.get(&r)?,
+                    content.get(&r).cloned().unwrap_or_default(),
+                )
             }
-        }
+            None => (0, BTreeMap::new()),
+        };
         arrays.push(ConcreteArray {
             default,
             entries: entries_map.into_iter().collect(),
@@ -1276,6 +1347,24 @@ fn build_model(
         Some(model)
     } else {
         None
+    }
+}
+
+/// Record that array class `root` reads or holds `val` at index `idx`. Two different
+/// values at one index in one class are inconsistent, so the model is rejected.
+fn put_entry(
+    direct: &mut BTreeMap<usize, BTreeMap<u64, u64>>,
+    root: usize,
+    idx: u64,
+    val: u64,
+) -> Option<()> {
+    let entries = direct.entry(root).or_default();
+    match entries.get(&idx) {
+        Some(&old) if old != val => None,
+        _ => {
+            entries.insert(idx, val);
+            Some(())
+        }
     }
 }
 
@@ -1320,22 +1409,25 @@ fn elem_values(cl: &mut Closure) -> BTreeMap<usize, u64> {
     values
 }
 
-/// Where an array class's default comes from.
-#[derive(Clone, Copy)]
-enum DefaultBase {
-    /// The class holds a constant array with this default.
-    Const(u64),
-    /// The class holds a store whose base is the class with this root.
-    Store(usize),
-    /// Nothing fixes the default; a fresh value is chosen.
-    Fresh,
-}
-
 /// One default value per array class root (see [`build_model`]).
 fn array_defaults(
     cl: &mut Closure,
     elem_val: &BTreeMap<usize, u64>,
 ) -> Option<BTreeMap<usize, u64>> {
+    fn find_group(parent: &mut BTreeMap<usize, usize>, x: usize) -> usize {
+        let mut r = x;
+        while parent[&r] != r {
+            r = parent[&r];
+        }
+        let mut c = x;
+        while parent[&c] != r {
+            let next = parent[&c];
+            parent.insert(c, r);
+            c = next;
+        }
+        r
+    }
+
     let array_cells: Vec<usize> = (0..cl.kinds.len())
         .filter(|&c| {
             matches!(
@@ -1345,62 +1437,54 @@ fn array_defaults(
         })
         .collect();
 
-    // Classify each class from its members: constant array first, then store.
-    let mut base: BTreeMap<usize, DefaultBase> = BTreeMap::new();
+    // A store has the same default as its base, and equal arrays have equal defaults.
+    // Group the classes that these equalities link; a constant array fixes its
+    // group's default, and any other group takes a fresh value.
+    let mut parent: BTreeMap<usize, usize> = BTreeMap::new();
     for &c in &array_cells {
-        if let Kind::ConstArr(vc) = cl.kinds[c] {
-            let r = cl.find(c);
-            let v = *elem_val.get(&cl.find(vc))?;
-            base.insert(r, DefaultBase::Const(v));
-        }
+        let r = cl.find(c);
+        parent.entry(r).or_insert(r);
     }
     for &c in &array_cells {
         if let Kind::Store(bc, _, _) = cl.kinds[c] {
-            let r = cl.find(c);
-            let br = cl.find(bc);
-            base.entry(r).or_insert(DefaultBase::Store(br));
+            let a = cl.find(c);
+            let b = cl.find(bc);
+            parent.entry(b).or_insert(b);
+            let ra = find_group(&mut parent, a);
+            let rb = find_group(&mut parent, b);
+            if ra != rb {
+                parent.insert(ra, rb);
+            }
         }
     }
+    let mut group_const: BTreeMap<usize, u64> = BTreeMap::new();
     for &c in &array_cells {
-        let r = cl.find(c);
-        base.entry(r).or_insert(DefaultBase::Fresh);
-    }
-
-    let mut used: BTreeSet<u64> = BTreeSet::new();
-    let mut memo: BTreeMap<usize, u64> = BTreeMap::new();
-    for (&r, b) in &base {
-        if let DefaultBase::Const(v) = b {
-            used.insert(*v);
-            memo.insert(r, *v);
+        if let Kind::ConstArr(vc) = cl.kinds[c] {
+            let g = find_group(&mut parent, cl.find(c));
+            let v = *elem_val.get(&cl.find(vc))?;
+            match group_const.get(&g) {
+                Some(&old) if old != v => return None,
+                _ => {
+                    group_const.insert(g, v);
+                }
+            }
         }
     }
 
+    let used: BTreeSet<u64> = group_const.values().copied().collect();
     let mut next = 0u64;
-    let roots: Vec<usize> = base.keys().copied().collect();
-    for start in roots {
-        if memo.contains_key(&start) {
-            continue;
-        }
-        // Follow store bases until a resolved class, a fresh class, or a cycle.
-        let mut path: Vec<usize> = Vec::new();
-        let mut cur = start;
-        let value = loop {
-            if let Some(&v) = memo.get(&cur) {
-                break v;
-            }
-            if path.contains(&cur) {
-                break fresh_value(&mut next, &used);
-            }
-            path.push(cur);
-            match *base.get(&cur)? {
-                DefaultBase::Store(next_root) => cur = next_root,
-                DefaultBase::Fresh => break fresh_value(&mut next, &used),
-                DefaultBase::Const(v) => break v,
-            }
+    let mut group_value: BTreeMap<usize, u64> = BTreeMap::new();
+    let roots: Vec<usize> = parent.keys().copied().collect();
+    let mut memo: BTreeMap<usize, u64> = BTreeMap::new();
+    for r in roots {
+        let g = find_group(&mut parent, r);
+        let v = match group_const.get(&g) {
+            Some(&v) => v,
+            None => *group_value
+                .entry(g)
+                .or_insert_with(|| fresh_value(&mut next, &used)),
         };
-        for r in path {
-            memo.insert(r, value);
-        }
+        memo.insert(r, v);
     }
     Some(memo)
 }

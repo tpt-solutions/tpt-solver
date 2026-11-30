@@ -527,6 +527,20 @@ QF_AX problems return `unknown` after the fix. Design options:
       the input alone, so a satisfiable answer does not depend on the witness.
       Result: AX differential 37 of 40 undecided before, 35 after. The ratchet is now
       35. The witness oracle (300 cases) passes.
+- [x] Measured the 35 undecided AX cases before choosing a fix. 33 of 35 are
+      satisfiable (Z3), so the bottleneck is model construction, not refutation. The
+      split work above only helps the 2 unsatisfiable ones. This corrects the earlier
+      assumption.
+- [x] Model construction fixes (`build_model`, `array_defaults`): array contents are a
+      fixpoint over classes; store classes inherit their base's entries and flow their
+      entries back down to the base; a read through a store also reads the base, when
+      the index differs; store and base share a default group (union-find); the
+      self-check still rejects any inconsistent model. The AX differential goes from 35
+      to 28 undecided; the ratchet is 28.
+- [ ] The 28 remaining undecided cases fail in `build_model` with conflicting entries
+      (`push_conflict` on the downward flow, `inherit_conflict` between two bases). Either
+      the propagation is too strong, or element values give distinct index classes the
+      same value. Next: check one case by hand against Z3's model.
 - [ ] Remaining AX undecided cases involve several array variables and array
       equalities whose sides are stores (for example
       `ArraysEqual(store(store(a1, 2, 2), v, sel(a0, v)), a0)`). Those need reasoning
