@@ -86,6 +86,12 @@ pub fn check_rup(database: &[Vec<Lit<()>>], derived: &[Lit<()>], var_count: u32)
         state[idx] = want;
     }
 
+    // An empty clause already in the database is a contradiction, so every clause
+    // (including the empty one) is RUP with respect to it.
+    if database.iter().any(|c| c.is_empty()) {
+        return Outcome::Accept;
+    }
+
     // Unit propagation to fixpoint.
     let mut changed = true;
     while changed {
@@ -282,6 +288,13 @@ mod tests {
             check_rup(&db, &[Lit::new(var(2), true)], 3),
             Outcome::Accept
         );
+    }
+
+    #[test]
+    fn rup_empty_clause_in_database_is_accept() {
+        // A formula that contains the empty clause is UNSAT, so [] is RUP.
+        let db: Vec<Vec<Lit<()>>> = vec![Vec::new(), vec![Lit::new(var(1), true)]];
+        assert_eq!(check_rup(&db, &[], 1), Outcome::Accept);
     }
 
     #[test]

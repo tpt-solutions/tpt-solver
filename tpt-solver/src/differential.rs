@@ -424,12 +424,15 @@ fn gen_bv_term(rng: &mut Lcg, vars: u32, width: u8, depth: u32) -> BvTerm {
             BvTerm::constant(width, k).expect("well-formed")
         }
         2 | 3 => {
-            let op = match rng.below(5) {
+            let op = match rng.below(8) {
                 0 => BvBinOp::And,
                 1 => BvBinOp::Or,
                 2 => BvBinOp::Xor,
                 3 => BvBinOp::Add,
-                _ => BvBinOp::Sub,
+                4 => BvBinOp::Sub,
+                5 => BvBinOp::Mul,
+                6 => BvBinOp::Udiv,
+                _ => BvBinOp::Urem,
             };
             let l = gen_bv_term(rng, vars, width, depth - 1);
             let r = gen_bv_term(rng, vars, width, depth - 1);
@@ -1004,8 +1007,8 @@ fn ax_witness_oracle(seed: u64, cases: u32) {
 /// Brute-force soundness oracle for QF_BV. Whenever the engine claims UNSAT, no
 /// assignment over the (small) widths may satisfy the assertions. Each witness is
 /// checked by the trusted checker's evaluator, not the engine's. This covers the
-/// bit-blaster, whose encoding the LRAT proof does not re-derive. Widths 1..=4,
-/// at most three variables, so each problem has at most 2^12 assignments.
+/// bit-blaster, whose encoding the LRAT proof does not re-derive. Widths 1..=6,
+/// at most 2^12 assignments per problem.
 #[test]
 fn bv_unsat_claims_have_no_small_witness() {
     bv_witness_oracle(0xb17_0c1e, 300);
@@ -1025,8 +1028,10 @@ fn bv_witness_oracle(seed: u64, cases: u32) {
     let mut rng = Lcg(seed);
     let mut unsat_checked = 0u32;
     for case in 0..cases {
-        let width = 1 + rng.below(4) as u8;
-        let vars = 1 + rng.below(3);
+        let width = 1 + rng.below(6) as u8;
+        // At most 2^12 assignments per problem: three variables up to width 4,
+        // two variables at widths 5 and 6.
+        let vars = 1 + rng.below(if width >= 5 { 2 } else { 3 });
         let mut assertions = Vec::new();
         for _ in 0..(1 + rng.below(2)) {
             let t1 = gen_bv_term(&mut rng, vars, width, 2);

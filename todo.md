@@ -468,10 +468,19 @@ the Z3 differential caught and the existing checks did not.
 - [x] `tpt-solver-check/src/array.rs`: every rule re-reviewed. Only the store-walk
       rule assumed an unestablished precondition; the other three rules compare
       entailed equalities.
-- [~] Audit of the LRAT/RUP checker: `check_rup` reviewed; the repeated-literal
-      bug is fixed. Still open: the full line-by-line audit of the BV blaster
-      (`tpt-solver-core/src/bv.rs`) and of the rest of `lrat.rs` (`check_proof`).
-      The oracle covers the blaster only at small widths.
+- [x] Audit of `check_proof` and `check_rup` (`tpt-solver-check/src/lrat.rs`).
+      Reviewed for soundness: an Accept always comes from a conflict reached by unit
+      propagation, and the empty clause is required at the end. Two findings, both
+      fixed: repeated and tautological literals (see above), and an empty clause already
+      in the formula was not treated as a conflict, so an UNSAT CNF with an empty
+      clause got `checker: inconclusive`. Regression: `rup_empty_clause_in_database_is_accept`.
+- [x] Blaster coverage. The BV generator never produced `bvmul`, `bvudiv` or
+      `bvurem`, so the oracle had never tested those circuits. It now does, and
+      widths go up to 6 (at most 2^12 assignments per problem). Mutation check: swapping
+      `urem` for its quotient in the blaster is caught by the oracle. The blaster is
+      covered by the oracle at widths ≤ 6, not by a line-by-line audit.
+- [ ] Line-by-line audit of the BV blaster (`tpt-solver-core/src/bv.rs`) for widths
+      above 6. The oracle cannot reach those; use a Z3 differential at larger widths.
 - [ ] Change the Phase 5 audit note to say it predates the QF_AX fix.
 
 ### 9c — Array decidability (design first, no code yet)
