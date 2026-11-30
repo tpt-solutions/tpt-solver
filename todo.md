@@ -544,9 +544,15 @@ QF_AX problems return `unknown` after the fix. Design options:
       adding each chosen equality and building a model. The self-check runs against
       the extended assertions, which imply the input, so any model accepted is valid.
       The AX differential goes from 28 to 18 undecided; the ratchet is 18.
-- [ ] The 18 remaining undecided AX cases. Next: check whether they need more than 4
-      open pairs (raise MAX_MODEL_PAIRS and measure cost), or a different element
-      valuation than the one the closure fixes.
+- [x] Measured the 18 remaining undecided AX cases. 16 of them are satisfiable.
+      Raising the open-pair cap from 4 to 6 or 8, with walk pairs only, changed nothing.
+      Adding index terms of the input as candidate pairs helped: cap 4 gives 17, cap 8
+      gives 12, cap 12 gives 11. Cap 8 is the default (at most 256 closure passes per
+      problem, and the search stops at the first model). Cap 12 would be up to 4096.
+- [ ] The 11 remaining cases are self-referential: an array equal to a store over its
+      own entries, where a model needs element values to coincide in a way that no
+      single pair of index terms gives. Next: a bounded search over small element
+      valuations, or a different model construction for self-referential stores.
 - [ ] Remaining AX undecided cases involve several array variables and array
       equalities whose sides are stores (for example
       `ArraysEqual(store(store(a1, 2, 2), v, sel(a0, v)), a0)`). Those need reasoning

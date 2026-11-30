@@ -847,8 +847,45 @@ enum Core {
 /// Most index pairs tried for a case split, to bound the search.
 const MAX_SPLIT_PAIRS: usize = 8;
 
+/// Index terms (the index of each `select` and `store`) of the assertions, deduplicated.
+fn index_terms(assertions: &[ArrAssertion]) -> Vec<ElemExpr> {
+    fn elem(e: &ElemExpr, out: &mut Vec<ElemExpr>) {
+        if let ElemExpr::Select(a, i) = e {
+            arr(a, out);
+            if !out.contains(i) {
+                out.push((**i).clone());
+            }
+            elem(i, out);
+        }
+    }
+    fn arr(a: &ArrayExpr, out: &mut Vec<ElemExpr>) {
+        if let ArrayExpr::Store(b, i, v) = a {
+            arr(b, out);
+            if !out.contains(i) {
+                out.push((**i).clone());
+            }
+            elem(i, out);
+            elem(v, out);
+        }
+    }
+    let mut out = Vec::new();
+    for a in assertions {
+        match a {
+            ArrAssertion::ElemsEqual(l, r) | ArrAssertion::ElemsDistinct(l, r) => {
+                elem(l, &mut out);
+                elem(r, &mut out);
+            }
+            ArrAssertion::ArraysEqual(l, r) | ArrAssertion::ArraysDistinct(l, r) => {
+                arr(l, &mut out);
+                arr(r, &mut out);
+            }
+        }
+    }
+    out
+}
+
 /// Most open index pairs whose equality a model search tries (2^n closure passes).
-const MAX_MODEL_PAIRS: usize = 4;
+const MAX_MODEL_PAIRS: usize = 8;
 
 /// Decide a conjunction of ground array equalities.
 ///
@@ -912,7 +949,15 @@ pub fn solve_arrays(
             // Each choice adds the chosen equalities; the model is checked against
             // the extended assertions, which imply the input, so it is valid for it.
             let mut pairs: Vec<(ElemExpr, ElemExpr)> = Vec::new();
-            for (i, j) in pending.iter().cloned() {
+            // Candidate pairs: the open walk pairs first, then index terms of the input.
+            let mut candidates: Vec<(ElemExpr, ElemExpr)> = pending.clone();
+            let terms = index_terms(assertions);
+            for (n, a) in terms.iter().enumerate() {
+                for b in &terms[n + 1..] {
+                    candidates.push((a.clone(), b.clone()));
+                }
+            }
+            for (i, j) in candidates {
                 let mut top: Option<u32> = None;
                 if elem_top(&i, &mut top, 0).is_none() || elem_top(&j, &mut top, 0).is_none() {
                     continue;
