@@ -5,6 +5,35 @@ All notable changes to the `tpt-solver-core` crate are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Bit-vector widths up to 128 bits** (`bv`). QF_BV was widened from 64-bit to 128-bit
+  words; widths `1..=128` are accepted.
+- **Bit-vector multiplication**, **unsigned division and remainder**, and **signed
+  comparison** in the BV core and its bit-blaster.
+- **Boolean formula layer** over the BV blaster (`bv::blast_formulas`,
+  `bv::solve_bv_formulas`), so BV problems can combine Boolean connectives with theory atoms.
+- **QF_AX index case splits and Skolem witnesses** in the array engine (`array`), so
+  arrays can be solved where an index equality is not decided up front.
+- **QF_AX disequalities** with clashes that the kernel can check.
+- **QF_AX model search** that tries index equalities and candidate pairs from the input
+  terms, cheapest equalities first.
+
+### Changed
+
+- **Strict linear inequalities in QF_LRA are exact.**
+- **Fourier–Motzkin elimination is bounded by fuel**, so a large system returns `Unknown`
+  when the budget runs out.
+
+### Fixed
+
+- **Unsound store walk** in the QF_AX engine (soundness).
+- **QF_AX model construction** reaches a fixpoint over array classes, rather than stopping
+  after a single pass.
+- **Variable indices that overflow the literal packing** are rejected.
+
 ## [0.1.0] — 2026-08-31
 
 Initial public workspace release of the three-crate `tpt-solver` suite.
