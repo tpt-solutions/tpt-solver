@@ -3,9 +3,10 @@
 Two harnesses measure tpt-solver. Neither needs a competition corpus, so both run in
 CI-sized time.
 
-- **Criterion** (`tpt-solver/benches/solve.rs`) times the certified CDCL pipeline and
+- **tpt-benchmark** (`tpt-solver/benches/solve.rs`) times the certified CDCL pipeline and
   the full `solve_str` path on random 3-SAT. Run it with
-  `cargo bench -p tpt-solver --bench solve`.
+  `cargo bench -p tpt-solver --bench solve`. Output goes to `target/tpt-benchmark/`.
+  The harness is pinned by git revision in `tpt-solver/Cargo.toml`.
 - **Corpus runner** (`bench/run.py`) runs the release binary over the instances in
   `bench/corpus/` and writes `bench/results.csv`. The run fails if the checker rejects
   any answer.

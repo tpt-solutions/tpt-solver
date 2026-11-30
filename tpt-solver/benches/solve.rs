@@ -1,11 +1,9 @@
-//! Criterion benchmarks for the certified pipeline.
+//! Benchmarks for the certified pipeline, run with tpt-benchmark.
 //!
-//! Run with `cargo bench -p tpt-solver`. Each group times the work that a user sees:
-//! parsing, the engine, and the checker that revalidates the answer.
+//! Run with `cargo bench -p tpt-solver --bench solve`. Each benchmark times the work
+//! that a user sees: parsing, the engine, and the checker that revalidates the answer.
 
-use std::hint::black_box;
-
-use criterion::{criterion_group, criterion_main, Criterion};
+use tpt_benchmark::{black_box, layers, tpt_bench, tpt_bench_group, Bencher};
 use tpt_solver::api::{solve_str, Format, Options};
 use tpt_solver::policy::solve_cnf_certified;
 use tpt_solver::reference::Problem;
@@ -46,27 +44,27 @@ fn dimacs_text(problem: &Problem) -> String {
     text
 }
 
-fn bench_certified_cdcl(c: &mut Criterion) {
-    let mut group = c.benchmark_group("certified_cdcl");
-    for &n in &[100u32, 200] {
+#[tpt_bench_group]
+#[layers(WallClock)]
+mod certified {
+    use super::*;
+
+    #[tpt_bench(args = [100, 200])]
+    fn certified_cdcl_random3sat(b: &mut Bencher, n: u32) {
+        // Instance construction is outside `b.iter`, so it is not timed.
         let problem = random_3sat(n, 0xBADC0DE ^ n as u64);
-        group.bench_function(format!("random3sat_{n}"), |b| {
-            b.iter(|| black_box(solve_cnf_certified(black_box(&problem), 50_000_000, 1)))
-        });
+        b.iter(|| black_box(solve_cnf_certified(black_box(&problem), 50_000_000, 1)));
     }
-    group.finish();
+
+    #[tpt_bench]
+    fn api_solve_str_dimacs_200(b: &mut Bencher) {
+        let text = dimacs_text(&random_3sat(200, 7));
+        let opts = Options {
+            fuel: 50_000_000,
+            ..Options::default()
+        };
+        b.iter(|| black_box(solve_str(black_box(&text), Format::Dimacs, &opts)));
+    }
 }
 
-fn bench_parse_and_solve(c: &mut Criterion) {
-    let text = dimacs_text(&random_3sat(200, 7));
-    let opts = Options {
-        fuel: 50_000_000,
-        ..Options::default()
-    };
-    c.bench_function("api_solve_str_dimacs_200", |b| {
-        b.iter(|| black_box(solve_str(black_box(&text), Format::Dimacs, &opts)))
-    });
-}
-
-criterion_group!(benches, bench_certified_cdcl, bench_parse_and_solve);
-criterion_main!(benches);
+tpt_benchmark::main!(certified);

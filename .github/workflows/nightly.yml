@@ -23,20 +23,20 @@ jobs:
           name: corpus-results
           path: bench/results.csv
 
-  criterion:
-    name: Criterion benchmarks
+  benchmarks:
+    name: tpt-benchmark suite
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Run criterion
-        run: cargo bench -p tpt-solver --bench solve -- --warm-up-time 2 --measurement-time 5
+      - name: Run benchmarks
+        run: cargo bench -p tpt-solver --bench solve
       - uses: actions/upload-artifact@v7
         with:
-          name: criterion-report
-          path: target/criterion
+          name: benchmark-report
+          path: target/tpt-benchmark
 
   coverage:
     name: Line coverage (llvm-cov)
