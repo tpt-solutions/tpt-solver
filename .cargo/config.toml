@@ -1,0 +1,11 @@
+# pyo3's `extension-module` feature (used by tpt-solver-py) leaves the CPython
+# C-API symbols unresolved at link time, on purpose: the interpreter that loads
+# the extension supplies them. Linux and Windows accept that by default, but
+# macOS's linker rejects undefined symbols unless told to defer them to load
+# time. Maturin passes these flags itself; plain `cargo build --workspace` and
+# `cargo test --workspace` (as in CI) do not, so set them here.
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
