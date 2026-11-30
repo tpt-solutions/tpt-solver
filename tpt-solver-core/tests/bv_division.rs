@@ -5,7 +5,7 @@
 //! and a different value must be unsatisfiable. A wrong circuit would fail one
 //! of the two.
 
-use tpt_solver_core::bv::{BvAssertion, BvOutcome, BvTerm, solve_bv};
+use tpt_solver_core::bv::{solve_bv, BvAssertion, BvOutcome, BvTerm};
 
 fn konst(width: u8, value: u128) -> BvTerm {
     BvTerm::constant(width, value).expect("width in range")
@@ -93,7 +93,11 @@ fn division_with_a_variable_dividend_finds_the_quotient() {
     match outcome {
         Some(BvOutcome::Sat(model)) => {
             let value = model.values[0];
-            assert_eq!(value / 3, 5, "the model must satisfy x / 3 == 5, got {value}");
+            assert_eq!(
+                value / 3,
+                5,
+                "the model must satisfy x / 3 == 5, got {value}"
+            );
         }
         other => panic!("expected a model, got {other:?}"),
     }
