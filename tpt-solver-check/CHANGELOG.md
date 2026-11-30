@@ -5,6 +5,27 @@ All notable changes to the `tpt-solver-check` crate are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Bit-vector widths up to 128 bits.** The BV evaluator and certificate checker moved from
+  64-bit to 128-bit words, matching `tpt-solver-core`.
+- **Bit-vector model and certificate checking** in the kernel: the checker validates BV
+  formula models and UNSAT certificates with its own evaluator.
+- **Bit-vector multiplication, unsigned division and remainder, and signed comparison** are
+  evaluated by the checker, so the BV core's new operations are covered on both sides.
+- **QF_AX index case splits and Skolem witnesses** in the array checker, matching the new
+  engine.
+- **QF_AX disequalities**, where a clash is checked against the kernel's own union-find.
+- **Kani harnesses** for the checker, and exhaustive kernel tests.
+
+### Fixed
+
+- **RUP checking of repeated and tautological literals.**
+- **UNSAT formulas that contain an empty clause** are now accepted.
+- **Unsound store walk** in the array checker, matching the engine fix.
+
 ## [0.1.0] — 2026-08-31
 
 Initial public workspace release of the three-crate `tpt-solver` suite.
