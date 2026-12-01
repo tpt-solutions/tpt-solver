@@ -61,6 +61,48 @@ jobs:
       - name: LRA Z3 differential (5 seeds x 1000 cases)
         run: cargo test --release -p tpt-solver --lib -- --ignored differential_lra_vs_z3_long
 
+  kani:
+    name: Kani proofs (${{ matrix.package }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # One job per crate, so the two proof suites run side by side and wall time
+        # is the slower suite rather than both back to back.
+        package: [tpt-solver-core, tpt-solver-check]
+    env:
+      # rust-toolchain.toml pins 1.85. Honouring it would download that toolchain
+      # and its components on every run. Kani drives its own nightly compiler, so
+      # the job only needs stable cargo.
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Kani
+        # Prebuilt kani-verifier binary: building it from source with `cargo install`
+        # took most of the job's time.
+        uses: taiki-e/install-action@v2
+        with:
+          tool: kani-verifier
+      - name: Cache the Kani toolchain and CBMC bundle
+        # `cargo kani setup` downloads CBMC and a nightly toolchain into ~/.kani on
+        # every run. Bump the key suffix if the kani-verifier version is pinned.
+        uses: actions/cache@v6
+        with:
+          path: ~/.kani
+          key: kani-${{ runner.os }}-v1
+      - name: Set up Kani
+        run: cargo kani setup
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Kani harnesses
+        # `cargo kani` provides the `kani` crate and sets `cfg(kani)`; no Cargo
+        # dependency or feature flag is required. The core suite covers fuel, literal
+        # packing and trail/arena backtracking. The checker suite covers the kernel's
+        # guarantees: an accepted model satisfies its clause, a satisfiable formula is
+        # never refuted, and a zero Farkas multiplier certifies nothing.
+        run: cargo kani -p ${{ matrix.package }}
+
   coverage:
     name: Line coverage (llvm-cov)
     runs-on: ubuntu-latest

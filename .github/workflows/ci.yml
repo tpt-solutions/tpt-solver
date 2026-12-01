@@ -94,41 +94,6 @@ jobs:
         # oracle.
         run: "cargo test -p tpt-solver --lib differential:: --verbose"
 
-  kani:
-    name: Kani proofs
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install Kani
-        # Prebuilt kani-verifier binary: building it from source with `cargo install`
-        # took most of the job's time. The repo's rust-toolchain.toml pins 1.85,
-        # which the prebuilt binary doesn't need, but `cargo kani setup` still
-        # downloads the CBMC bundle.
-        uses: taiki-e/install-action@v2
-        with:
-          tool: kani-verifier
-      - name: Cache the Kani toolchain and CBMC bundle
-        # `cargo kani setup` downloads CBMC and a nightly toolchain into ~/.kani on
-        # every run. Bump the key suffix if the kani-verifier version is pinned.
-        uses: actions/cache@v6
-        with:
-          path: ~/.kani
-          key: kani-${{ runner.os }}-v1
-      - name: Set up Kani
-        run: cargo kani setup
-      - uses: Swatinem/rust-cache@v2
-      - name: Run Kani harnesses (core)
-        # `cargo kani` provides the `kani` crate and sets `cfg(kani)`; no Cargo
-        # dependency or feature flag is required.
-        run: cargo kani -p tpt-solver-core
-      - name: Run Kani harnesses (checker kernel)
-        # The kernel's guarantees: an accepted model satisfies its clause, a
-        # satisfiable formula is never refuted, and a zero Farkas multiplier certifies
-        # nothing.
-        run: cargo kani -p tpt-solver-check
-
   loom:
     name: Loom (portfolio cancellation flag)
     runs-on: ubuntu-latest

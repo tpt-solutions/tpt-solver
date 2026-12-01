@@ -111,9 +111,15 @@ pub fn fourier_motzkin_with_fuel(input: &[LinConstraint], fuel: u64) -> Option<F
 
     for k in 0..n {
         let mut next: Vec<Internal> = Vec::new();
-        // Constraints not involving x_k are carried forward unchanged.
+        // Constraints not involving x_k are carried forward unchanged. Each copy
+        // costs a full row, the same as a derived row, so a wide system with no
+        // pairs to combine still spends fuel on its copies.
         for c in &cons {
             if c.coeffs[k].is_zero() {
+                if fuel < row_cost {
+                    return None;
+                }
+                fuel -= row_cost;
                 next.push(c.clone());
             }
         }
@@ -123,6 +129,14 @@ pub fn fourier_motzkin_with_fuel(input: &[LinConstraint], fuel: u64) -> Option<F
                 continue;
             }
             for lj in &cons {
+                // Every pair examined costs one unit, including pairs whose signs do
+                // not match. Without this, the quadratic scan over `cons` was not
+                // charged, and a large system with few sign-matched pairs ran far past
+                // its fuel budget.
+                if fuel == 0 {
+                    return None;
+                }
+                fuel -= 1;
                 if !lj.coeffs[k].is_negative() {
                     continue;
                 }
@@ -505,12 +519,25 @@ mod tests {
 
     #[test]
     fn fuel_exhaustion_is_undecided() {
-        // x <= 5, x >= 0: eliminating x derives one row costing n + m = 1 + 2 units,
-        // so less fuel means "could not decide" (never a verdict), and exactly that
-        // much is enough.
+        // x <= 5, x >= 0: eliminating x examines two pairs (one unit each) and derives
+        // one row costing n + m = 1 + 2 = 3 units, so 5 units are exactly enough. Less
+        // fuel means "could not decide" (never a verdict).
         let cons = vec![c(&[1], 5), c(&[-1], 0)];
-        assert_eq!(fourier_motzkin_with_fuel(&cons, 2), None);
-        assert_eq!(fourier_motzkin_with_fuel(&cons, 3), Some(FmResult::Sat));
+        assert_eq!(fourier_motzkin_with_fuel(&cons, 4), None);
+        assert_eq!(fourier_motzkin_with_fuel(&cons, 5), Some(FmResult::Sat));
+    }
+
+    #[test]
+    fn fuel_bounds_scan_with_no_sign_matched_pairs() {
+        // x, y, z each appear only with nonnegative coefficients, so no pair of
+        // constraints ever combines and no row is derived. The copies and the pair
+        // scan still cost fuel, so a zero budget must be undecided, not Sat.
+        let cons = vec![c(&[1, 0, 0], 5), c(&[0, 1, 0], 5), c(&[0, 0, 1], 5)];
+        assert_eq!(fourier_motzkin_with_fuel(&cons, 0), None);
+        assert_eq!(
+            fourier_motzkin_with_fuel(&cons, 1_000_000),
+            Some(FmResult::Sat)
+        );
     }
 
     #[test]

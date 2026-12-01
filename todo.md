@@ -72,7 +72,7 @@ Solutions.
 - [x] Three-way checker outcome type: Accept / Reject / Inconclusive
 - [x] Kani harnesses on fuel, literal-packing, and trail/arena backtracking code
       (`tpt-solver-core/src/kani_harnesses.rs`, `#[kani::proof]`, run via
-      `cargo kani -p tpt-solver-core`; a `kani` CI job is wired in `.github/workflows/ci.yml`)
+      `cargo kani -p tpt-solver-core`; a `kani` job runs weekly in `.github/workflows/nightly.yml`)
 - [x] `tpt-telos`-targeted invariants implemented as `proptest` property tests
       (`tpt-solver-core/src/invariants.rs`): fuel accounting, arena/trail offset
       math, literal packing — the bounded linear-arithmetic properties §5.2 lists.
