@@ -482,11 +482,17 @@ fn gen_bv_term(rng: &mut Lcg, vars: u32, width: u8, depth: u32) -> BvTerm {
             }
         }
         _ => {
+            // Two width-w operands concatenate to 2w bits, over the 128-bit core
+            // limit once w > 64, so above that use a unary op instead.
+            if width > 64 {
+                let inner = gen_bv_term(rng, vars, width, depth - 1);
+                return BvTerm::not(inner).expect("width in range");
+            }
             // Extract from a double-width concatenation, zero-padded back to
             // the full width so the result stays usable as an operand.
             let hi = gen_bv_term(rng, vars, width, depth - 1);
             let lo = gen_bv_term(rng, vars, width, depth - 1);
-            let cat = BvTerm::concat(hi, lo).expect("2*w <= 64 for w <= 32");
+            let cat = BvTerm::concat(hi, lo).expect("2*w <= 128");
             let hi_i = rng.below(width as u32) as u8;
             let lo_i = rng.below(hi_i as u32 + 1) as u8;
             let slice = BvTerm::extract(cat, hi_i, lo_i).expect("in-range extract");
@@ -1153,17 +1159,32 @@ fn bv_unsat_proof_with_repeated_literals_is_accepted() {
 /// No-op without `z3`.
 #[test]
 fn differential_bv_wide_vs_z3_when_available() {
-    bv_wide_vs_z3(0x71de_b175, 80);
+    bv_wide_vs_z3(0x71de_b175, 80, 7, 10);
 }
 
 /// Long run: `cargo test --release -- --ignored bv_wide_vs_z3_long`.
 #[test]
 #[ignore = "long-running soundness sweep"]
 fn bv_wide_vs_z3_long() {
-    bv_wide_vs_z3(0x5eed_71de, 4000);
+    bv_wide_vs_z3(0x5eed_71de, 4000, 7, 10);
 }
 
-fn bv_wide_vs_z3(seed: u64, cases: u32) {
+/// Widths 17..=64, beyond the 7..=16 range above (todo.md Phase 9b). Same checks.
+#[test]
+fn differential_bv_high_width_vs_z3_when_available() {
+    bv_wide_vs_z3(0x17_b175, 40, 17, 48);
+}
+
+/// Widths 17..=128, the full core range. Long run:
+/// `cargo test --release -- --ignored bv_high_width_vs_z3_long`.
+#[test]
+#[ignore = "long-running soundness sweep"]
+fn bv_high_width_vs_z3_long() {
+    bv_wide_vs_z3(0x17_5eed, 2000, 17, 112);
+}
+
+/// `width` is drawn from `lo..lo + span`.
+fn bv_wide_vs_z3(seed: u64, cases: u32, lo: u8, span: u32) {
     if !z3_present() {
         eprintln!("z3 not found on PATH; skipping wide BV differential test");
         return;
@@ -1173,7 +1194,7 @@ fn bv_wide_vs_z3(seed: u64, cases: u32) {
     let mut compared = 0u32;
     let mut unknown = 0u32;
     for case in 0..cases {
-        let width = 7 + rng.below(10) as u8;
+        let width = lo + rng.below(span) as u8;
         let vars = 1 + rng.below(2);
         let (t1, t2, assertion) = if rng.below(3) == 0 {
             // Targeted: pin one multiplier or divider result to a constant. A wrong
