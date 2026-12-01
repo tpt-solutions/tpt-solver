@@ -38,6 +38,29 @@ jobs:
           name: benchmark-report
           path: target/tpt-benchmark
 
+  soundness-sweeps:
+    # Long ignored tests: brute-force witness oracles for QF_AX and QF_BV, the
+    # wide-BV and LRA Z3 differentials. Fails the job on any disagreement.
+    name: Long soundness sweeps (todo.md Phase 9)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Z3
+        run: sudo apt-get update && sudo apt-get install -y z3
+      - name: AX witness oracle (20000 cases)
+        run: cargo test --release -p tpt-solver --lib -- --ignored ax_unsat_witness_long
+      - name: BV witness oracle (20000 cases)
+        run: cargo test --release -p tpt-solver --lib -- --ignored bv_unsat_witness_long
+      - name: BV wide Z3 differential (4000 cases)
+        run: cargo test --release -p tpt-solver --lib -- --ignored bv_wide_vs_z3_long
+      - name: BV Z3 differential, widths 17-128 (2000 cases)
+        run: cargo test --release -p tpt-solver --lib -- --ignored bv_high_width_vs_z3_long
+      - name: LRA Z3 differential (5 seeds x 1000 cases)
+        run: cargo test --release -p tpt-solver --lib -- --ignored differential_lra_vs_z3_long
+
   coverage:
     name: Line coverage (llvm-cov)
     runs-on: ubuntu-latest
