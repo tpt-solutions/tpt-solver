@@ -224,7 +224,8 @@ Solutions.
       Also hardened `lra.rs`'s `check_lra_model` to return `Inconclusive` on a
       too-short model instead of silently zero-padding missing coordinates.
       `sat.rs`/`outcome.rs` reviewed with no issues found. Regression tests added
-      for both.
+      for both. This audit predates the Phase 8 QF_AX store-walk fix, so it does
+      not cover that rule (see Phase 9b).
 - [x] Parallel portfolio SAT solving, with the shared-state concurrency it
       introduces wired through `loom` before merging, as this item long
       required. Several diverse CDCL workers (`tpt_solver_core::sat::
@@ -397,10 +398,18 @@ Plan: `C:\Users\Phillip\.claude\plans\review-project-fix-any-vivid-quokka.md`.
 - [x] Python bindings: `tpt-solver-py` (PyO3 0.23 / maturin) with `solve`, `solve_cnf`
       and `check`. 10 pytest tests pass locally. A tagged PyPI publish job is in
       `python.yml`. It needs PyPI trusted publishing configured.
-- [~] Benchmark harness: criterion benches, `bench/` corpus runner, nightly job and
-      llvm-cov job. `run.py --oracle CMD` compares against any SAT-competition solver,
+- [~] Benchmark harness: tpt-benchmark benches (`tpt-solver/benches/solve.rs`, pinned
+      to git rev `4299fec`), `bench/` corpus runner, nightly job and llvm-cov job.
+      Migrated from criterion, which needed rustc 1.86 and broke the 1.85 MSRV.
+      `run.py --oracle CMD` compares against any SAT-competition solver,
       and was tested with a stub oracle that agreed on all 12 instances. No real
       minisat was run, because none is installed here.
+      Local solve numbers (two runs, not on a quiet machine): 100-variable CDCL
+      about 720–735 µs/iter (±1%); 200-variable CDCL about 15.4–15.8 s/iter with no
+      error estimate; API DIMACS-200 at 162 ms (±1%) and 345 ms (±46%). tpt-benchmark
+      flagged the environment as noisy both times.
+- [ ] Benchmark numbers on a quiet machine, including the 200-variable case, which
+      needs fewer samples or a smaller instance to get an error estimate.
 - [x] Docs site (mdBook): trust model, formats, proof formats, fuel versus timeout,
       library use and FAQ; deployed by the Pages workflow.
 - [ ] Still open from Phase 6: SAT-COMP / SMT-COMP benchmark run (needs the official
@@ -438,8 +447,8 @@ the Z3 differential caught and the existing checks did not.
       UNSAT claim that a witness contradicts. It catches the old bug on case 8 with
       the pre-fix engine.
 - [x] Ran `ax_unsat_witness_long` (ignored, 20 000 cases) in release mode: passed,
-      391 s. Still open: wire it into `.github/workflows/nightly.yml` (that file has
-      unrelated uncommitted edits, so do it in its own commit).
+      391 s. Wired into a `soundness-sweeps` job in `.github/workflows/nightly.yml`
+      (the file is the weekly schedule), with z3 installed.
 - [x] Brute-force witness oracle for QF_BV: `bv_unsat_claims_have_no_small_witness`
       (widths 1–4, up to three variables) and the ignored 20 000-case
       `bv_unsat_witness_long`. Both also require every decided verdict to be
@@ -456,8 +465,10 @@ the Z3 differential caught and the existing checks did not.
 - [x] The CNF path also reported `checker: inconclusive` on the same CNF before the
       fix. Rerunning the CLI on that CNF after the fix gives `checker: accept`, which
       confirms it was this bug.
-- [ ] Brute-force oracle for QF_LRA is not meaningful on rationals. Rely on Farkas
+- [x] Brute-force oracle for QF_LRA is not meaningful on rationals. Rely on Farkas
       checking plus the model check, and add a Z3 differential with more seeds.
+      Done: `differential_lra_vs_z3_long` (ignored; 5 seeds x 1000 cases) runs in the
+      nightly `soundness-sweeps` job.
 
 ### 9b — Re-audit of the checker rules
 - [x] `tpt-solver-check/src/lra.rs` `check_farkas`: sign of multipliers, coefficient
@@ -485,12 +496,18 @@ the Z3 differential caught and the existing checks did not.
       Each third of the cases pins one `mul`, `udiv` or `urem` result to a constant,
       because random terms rarely expose a wrong divider. A deliberately wrong `urem`
       is caught by the targeted cases (random cases alone did not catch it).
-- [ ] Wrong SAT models are downgraded to `Unknown` by `solve_bv`'s self-check, so a
+- [~] Wrong SAT models are downgraded to `Unknown` by `solve_bv`'s self-check, so a
       differential test quietly skips them. The wide test asserts that at most 10% are
-      undecided. Check whether the same masking hides failures in the AX and LRA paths.
+      undecided. Checked: BV is covered by `raw_sat_model_passes_self_check` (bv.rs
+      oracle), which inspects the raw SAT model before `solve_bv`'s self-check, on
+      widths 1–3 with up to two variables. LRA is not masked: a bad model gives a
+      non-Accept verdict, and the test requires Accept. AX is masked: a failed
+      `build_model` self-check becomes `Stuck`, so the case counts as undecided. This
+      is by design, since an incomplete model construction is "could not decide".
+      The signal for it is the Z3 ratchet (11 of 40 undecided), not a raw-model check.
 - [ ] Line-by-line audit of the BV blaster (`tpt-solver-core/src/bv.rs`) for widths
       above 16. The Z3 differential now reaches 16, so this is a smaller gap.
-- [ ] Change the Phase 5 audit note to say it predates the QF_AX fix.
+- [x] Change the Phase 5 audit note to say it predates the QF_AX fix.
 
 ### 9c — Array decidability (design first, no code yet)
 The engine has no extensionality and no case split on index equality, so some
@@ -562,5 +579,8 @@ QF_AX problems return `unknown` after the fix. Design options:
       `ArraysEqual(store(store(a1, 2, 2), v, sel(a0, v)), a0)`). Those need reasoning
       about array equality through stores, and more than one split pair. Next:
       measure which shape is most common among the 35, then add the rule for it.
-- [ ] Each AX split branch currently costs a full closure pass. Watch the fuel use
-      on the wide AX generator before raising the case count.
+- [x] Each AX split branch currently costs a full closure pass. Watch the fuel use
+      on the wide AX generator before raising the case count. Measured: the 40-case
+      AX differential gives 11 undecided at both 200k and 2M fuel, so the undecided
+      cases are stuck, not out of fuel. Raising fuel will not reduce them. The
+      differential runs in about 6 s, so it is cheap to add cases.
