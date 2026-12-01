@@ -1501,6 +1501,59 @@ mod oracle {
             }
         }
     }
+
+    // `solve_bv` turns a model that fails its self-check into `None`, which the
+    // differential lanes count as "undecided" and skip. This test looks at the raw
+    // SAT model before that step, so a wrong model fails here instead of being hidden.
+    proptest! {
+        #[test]
+        fn raw_sat_model_passes_self_check(
+            width in w(),
+            k1 in konst(), k2 in konst(),
+            raw_op1 in 0u8..5,
+            use_second_var in proptest::bool::ANY,
+        ) {
+            let op1 = decode_op(raw_op1);
+            let m = mask(width);
+            let x = BvTerm::var(0, width).unwrap();
+            let inner = BvTerm::BinOp { op: op1, lhs: Box::new(x), rhs: Box::new(BvTerm::constant(width, k1 & m).unwrap()) };
+            let t1 = if use_second_var {
+                let y = BvTerm::var(1, width).unwrap();
+                BvTerm::BinOp { op: BvBinOp::Xor, lhs: Box::new(inner), rhs: Box::new(y) }
+            } else {
+                inner
+            };
+            let asserts = [BvAssertion::Eq(t1, BvTerm::constant(width, k2 & m).unwrap())];
+            let nvars = if use_second_var { 2 } else { 1 };
+            let Some(blasted) = blast_bv(nvars, &asserts) else {
+                return Ok(());
+            };
+            let ans = crate::sat::solve_cnf(blasted.var_count, &blasted.clauses, 10_000_000);
+            if ans.result == SolveResult::Sat {
+                let bits = ans.model.ok_or_else(|| proptest::test_runner::TestCaseError::fail("Sat without a model"))?;
+                let mut values = vec![0u128; nvars as usize];
+                for (id, wb) in blasted.var_bits.iter().enumerate() {
+                    let mut v = 0u128;
+                    for (k, &l) in wb.iter().enumerate() {
+                        let assigned = bits[(l.unsigned_abs() - 1) as usize];
+                        let lit_true = if l > 0 { assigned } else { !assigned };
+                        if lit_true && k < 128 {
+                            v |= 1u128 << k;
+                        }
+                    }
+                    values[id] = v;
+                }
+                for a in &asserts {
+                    prop_assert_eq!(
+                        assertion_holds(a, &values),
+                        Some(true),
+                        "raw SAT model fails the self-check (values {:?})",
+                        values
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
