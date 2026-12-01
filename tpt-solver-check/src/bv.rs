@@ -89,7 +89,7 @@ fn holds(a: &BvAssertion, values: &[u128]) -> Option<bool> {
         BvAssertion::Slt(l, r) => {
             let w = u32::from(l.width());
             let signed = |raw: u128| -> i128 {
-                if w == 0 || w >= 128 || raw >> (w - 1) & 1 == 0 {
+                if w == 0 || w >= 128 || ((raw >> (w - 1)) & 1) == 0 {
                     raw as i128
                 } else {
                     raw as i128 - (1i128 << w)

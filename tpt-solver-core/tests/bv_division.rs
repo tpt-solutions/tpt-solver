@@ -58,7 +58,7 @@ fn signed_less_than_agrees_with_two_complement_order_on_every_pair() {
         let max = (1u128 << width) - 1;
         let signed = |raw: u128| -> i128 {
             let w = u32::from(width);
-            if raw >> (w - 1) & 1 == 0 {
+            if ((raw >> (w - 1)) & 1) == 0 {
                 raw as i128
             } else {
                 raw as i128 - (1i128 << w)

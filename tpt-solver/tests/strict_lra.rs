@@ -74,7 +74,7 @@ fn strict_bounds_with_room_are_sat_and_model_is_strictly_inside() {
         Some((n, d)) => n.parse::<f64>().unwrap() / d.parse::<f64>().unwrap(),
         None => v.parse::<f64>().unwrap(),
     };
-    assert!(parsed >= 1.5 && parsed < 2.0, "model x = {v}");
+    assert!((1.5..2.0).contains(&parsed), "model x = {v}");
 }
 
 #[test]

@@ -460,7 +460,7 @@ fn signed_value(raw: u128, width: u8) -> i128 {
         // A 128-bit pattern is already the right two's-complement value.
         return raw as i128;
     }
-    if raw >> (w - 1) & 1 == 0 {
+    if ((raw >> (w - 1)) & 1) == 0 {
         raw as i128
     } else {
         raw as i128 - (1i128 << w)
