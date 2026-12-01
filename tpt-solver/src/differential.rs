@@ -299,9 +299,33 @@ fn differential_lra_vs_z3_when_available() {
         eprintln!("z3 not found on PATH; skipping Z3 LRA differential test");
         return;
     }
+    lra_vs_z3_cases(0xabcd_ef01, 40);
+}
 
-    let mut rng = Lcg(0xabcd_ef01);
-    for _ in 0..40 {
+/// Long Z3 LRA sweep over several seeds (todo.md Phase 9b). Ignored by default;
+/// run with `cargo test -p tpt-solver --lib -- --ignored differential_lra_vs_z3_long`.
+#[test]
+#[ignore = "long-running soundness sweep"]
+fn differential_lra_vs_z3_long() {
+    if !z3_present() {
+        eprintln!("z3 not found on PATH; skipping long Z3 LRA differential test");
+        return;
+    }
+    for seed in [
+        0x1111_2222,
+        0x3333_4444,
+        0x5555_6666,
+        0x7777_8888,
+        0x9999_aaaa,
+    ] {
+        lra_vs_z3_cases(seed, 1000);
+    }
+}
+
+/// Shared body for the LRA-vs-Z3 differential: `cases` random systems from `seed`.
+fn lra_vs_z3_cases(seed: u64, cases: usize) {
+    let mut rng = Lcg(seed);
+    for _ in 0..cases {
         let n_vars = 1 + rng.below(3) as usize;
         let n_cons = 1 + rng.below(4) as usize;
         let raw = gen_lra_problem(&mut rng, n_vars, n_cons);
