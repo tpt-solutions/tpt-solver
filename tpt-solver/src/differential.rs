@@ -163,8 +163,15 @@ fn z3_present() -> bool {
 
 /// Run `z3` on an SMT-LIB2 script and parse its `sat`/`unsat` verdict. `None` if
 /// `z3` couldn't be run, or answered `unknown` / produced no clear verdict.
+/// Per-query wall-clock limit for Z3, in seconds.
+const Z3_TIMEOUT_SECS: u32 = 30;
+
 fn run_z3(smt2: &str) -> Option<SolveResult> {
     let output = Command::new("z3")
+        // Z3 has no default time limit. A wide multiplier or divider equality
+        // can run for hours, so a timed-out query is reported as `unknown` and
+        // the case is skipped (counted as not compared) instead of hanging.
+        .arg(format!("-T:{}", Z3_TIMEOUT_SECS))
         .arg("-in")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1186,7 +1193,12 @@ fn differential_bv_high_width_vs_z3_when_available() {
 #[test]
 #[ignore = "long-running soundness sweep"]
 fn bv_high_width_vs_z3_long() {
-    bv_wide_vs_z3(0x17_5eed, 2000, 17, 112);
+    // `BV_WIDE_CASES` overrides the case count, to size a run before committing to it.
+    let cases = std::env::var("BV_WIDE_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2000);
+    bv_wide_vs_z3(0x17_5eed, cases, 17, 112);
 }
 
 /// `width` is drawn from `lo..lo + span`.
@@ -1199,6 +1211,7 @@ fn bv_wide_vs_z3(seed: u64, cases: u32, lo: u8, span: u32) {
     let mut rng = Lcg(seed);
     let mut compared = 0u32;
     let mut unknown = 0u32;
+    let mut z3_undecided = 0u32;
     for case in 0..cases {
         let width = lo + rng.below(span) as u8;
         let vars = 1 + rng.below(2);
@@ -1252,7 +1265,10 @@ fn bv_wide_vs_z3(seed: u64, cases: u32, lo: u8, span: u32) {
 
         let z3_claim = match run_z3(&smt2) {
             Some(c) => c,
-            None => continue,
+            None => {
+                z3_undecided += 1;
+                continue;
+            }
         };
         let assertions = [assertion];
         let (claim, verdict) = solve_and_check_bv(vars, &assertions, 50_000_000);
@@ -1273,12 +1289,20 @@ fn bv_wide_vs_z3(seed: u64, cases: u32, lo: u8, span: u32) {
             verdict
         );
     }
-    eprintln!("wide BV differential compared {compared} decided cases, {unknown} unknown");
+    eprintln!(
+        "wide BV differential compared {compared} decided cases, {unknown} unknown, \
+         {z3_undecided} where Z3 gave no answer within {Z3_TIMEOUT_SECS}s"
+    );
     // A wrong model is downgraded to Unknown by the engine's self-check, so the
     // comparison would silently skip it. Too many Unknowns hides such bugs.
     assert!(
         unknown * 10 <= cases,
         "too many undecided wide BV cases: {unknown} of {cases}"
+    );
+    // The same ratchet for Z3 timeouts, so a slow Z3 cannot quietly thin out the test.
+    assert!(
+        z3_undecided * 10 <= cases,
+        "too many wide BV cases where Z3 timed out: {z3_undecided} of {cases}"
     );
 }
 
