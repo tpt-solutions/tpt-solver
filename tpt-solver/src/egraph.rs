@@ -566,6 +566,7 @@ fn add_term(eg: &mut EGraph, term: &Term) -> Result<Id, SmtError> {
         Term::BvLit(_, _)
         | Term::Extract(_, _)
         | Term::ConstArray(_)
+        | Term::Indexed(_, _)
         | Term::App(
             Op::BvNot
             | Op::BvNeg

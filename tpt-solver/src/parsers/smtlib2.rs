@@ -48,12 +48,18 @@ use std::error::Error;
 use std::fmt;
 use tpt_solver_core::array::{ArrAssertion, ArrayExpr, ElemExpr};
 use tpt_solver_core::bv::{BvAssertion, BvFormula, BvTerm};
+use tpt_solver_core::bv_ops;
 use tpt_solver_core::lra::LinConstraint;
 use tpt_solver_core::rational::Rational;
 
 /// Most symbols a script may declare. Each becomes a solver variable, so this bounds
 /// the per-variable allocation, the same limit the DIMACS and MPS parsers enforce.
 const MAX_DECLARATIONS: usize = crate::parsers::dimacs::MAX_VARIABLES as usize;
+
+/// Most scopes a single `(push n)` may open. Each opened scope records an event and
+/// a checkpoint, so an unbounded count lets one short command allocate without limit
+/// (a fuzzer found `(push 22999999999999999)` exhausting 2 GiB).
+const MAX_SCOPE_PUSH: usize = 1 << 16;
 
 /// Errors produced while parsing or lowering an SMT-LIB2 script.
 #[derive(Debug)]
@@ -282,6 +288,19 @@ pub(crate) enum Term {
     Extract(ExtractRange, Box<Term>),
     /// `((as const (Array S T)) v)` — the all-`v` constant array.
     ConstArray(Box<Term>),
+    /// `((_ rotate_left i) t)` and the other indexed bit-vector operators,
+    /// which carry a numeral that `Op` cannot.
+    Indexed(IndexedBv, Box<Term>),
+}
+
+/// An indexed bit-vector operator: its numeral is the rotation or extension
+/// amount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IndexedBv {
+    RotateLeft(u32),
+    RotateRight(u32),
+    ZeroExtend(u32),
+    SignExtend(u32),
 }
 
 fn op_from_str(s: &str) -> Option<Op> {
@@ -354,6 +373,24 @@ fn sexp_to_term(s: &Sexp) -> Result<Term, SmtError> {
                                         ExtractRange { hi, lo },
                                         Box::new(arg),
                                     ));
+                                }
+                                let indexed: Option<fn(u32) -> IndexedBv> = match kind.as_str() {
+                                    "rotate_left" => Some(IndexedBv::RotateLeft),
+                                    "rotate_right" => Some(IndexedBv::RotateRight),
+                                    "zero_extend" => Some(IndexedBv::ZeroExtend),
+                                    "sign_extend" => Some(IndexedBv::SignExtend),
+                                    _ => None,
+                                };
+                                if let Some(make) = indexed {
+                                    let n = parse_index(head.get(2), 2)?;
+                                    if items.len() != 2 {
+                                        return Err(SmtError::BadArity(format!(
+                                            "{} expects exactly 1 argument",
+                                            kind
+                                        )));
+                                    }
+                                    let arg = sexp_to_term(&items[1])?;
+                                    return Ok(Term::Indexed(make(n), Box::new(arg)));
                                 }
                             }
                             return Err(SmtError::Unsupported(format!(
@@ -1314,7 +1351,7 @@ impl Encoder {
                     "non-boolean term in a boolean formula".into(),
                 ))
             }
-            Term::BvLit(_, _) | Term::Extract(_, _) | Term::ConstArray(_) => {
+            Term::BvLit(_, _) | Term::Extract(_, _) | Term::ConstArray(_) | Term::Indexed(_, _) => {
                 return Err(SmtError::Unsupported(
                     "theory constant in a boolean formula".into(),
                 ))
@@ -1416,7 +1453,13 @@ fn apply_command(script: &mut Script, sexp: &Sexp) -> Result<(), SmtError> {
             None => return Err(SmtError::Parse(format!("malformed {}", head))),
         },
         "push" => {
-            for _ in 0..scope_count(items)? {
+            let count = scope_count(items)?;
+            if count > MAX_SCOPE_PUSH {
+                return Err(SmtError::Unsupported(format!(
+                    "push {count}: more than {MAX_SCOPE_PUSH} scopes in one command"
+                )));
+            }
+            for _ in 0..count {
                 script
                     .scopes
                     .push((script.decls.len(), script.asserts.len()));
@@ -1674,6 +1717,30 @@ fn bv_term(term: &Term, ctx: &BvCtx) -> Result<BvTerm, SmtError> {
                 .ok_or_else(|| SmtError::Unsupported("extract index out of range".into()))?;
             BvTerm::extract(a, hi, lo)
                 .ok_or_else(|| SmtError::Unsupported("extract range outside operand".into()))
+        }
+        Term::Indexed(op, arg) => {
+            let a = bv_term(arg, ctx)?;
+            let width_error =
+                || SmtError::Unsupported("indexed bit-vector operator width out of range".into());
+            let small = |n: u32| u8::try_from(n).map_err(|_| width_error());
+            match *op {
+                // Rotations are taken modulo the width, so the numeral is
+                // reduced first and may be any size.
+                IndexedBv::RotateLeft(n) => {
+                    let k = u8::try_from(n % u32::from(a.width())).map_err(|_| width_error())?;
+                    bv_ops::rotate_left(a, k).ok_or_else(width_error)
+                }
+                IndexedBv::RotateRight(n) => {
+                    let k = u8::try_from(n % u32::from(a.width())).map_err(|_| width_error())?;
+                    bv_ops::rotate_right(a, k).ok_or_else(width_error)
+                }
+                IndexedBv::ZeroExtend(n) => {
+                    bv_ops::zero_extend(a, small(n)?).ok_or_else(width_error)
+                }
+                IndexedBv::SignExtend(n) => {
+                    bv_ops::sign_extend(a, small(n)?).ok_or_else(width_error)
+                }
+            }
         }
         Term::App(op, args) => {
             let need = |n: usize| -> Result<(), SmtError> {
@@ -2042,6 +2109,15 @@ mod tests {
         match parse_script(&src) {
             Err(SmtError::TooDeep) => {}
             other => panic!("expected SmtError::TooDeep, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn huge_push_count_errors_instead_of_exhausting_memory() {
+        // Regression: the fuzzer's OOM input was `(push 22999999999999999)`.
+        match parse_script("(set-logic QF_LRA)\n(push 22999999999999999)\n") {
+            Err(SmtError::Unsupported(_)) => {}
+            other => panic!("expected SmtError::Unsupported, got {:?}", other),
         }
     }
 
