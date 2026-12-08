@@ -116,6 +116,8 @@ fn signed_division_at_the_most_negative_value_wraps_as_smt_lib() {
     let min = konst(8, 0x80);
     let minus_one = konst(8, 0xff);
     let q = sdiv(min, minus_one).expect("width");
-    assert!(sat(BvAssertion::eq(q.clone(), konst(8, 0x80)).expect("width")));
+    assert!(sat(
+        BvAssertion::eq(q.clone(), konst(8, 0x80)).expect("width")
+    ));
     assert!(!sat(BvAssertion::eq(q, konst(8, 0x7f)).expect("width")));
 }
