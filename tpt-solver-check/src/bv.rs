@@ -51,6 +51,13 @@ fn eval(term: &BvTerm, env: &[u128], d: u32) -> Option<u128> {
                 BvBinOp::Mul => Some(l.wrapping_mul(r) & mask(w)),
                 BvBinOp::Udiv => Some(if r == 0 { mask(w) } else { l / r }),
                 BvBinOp::Urem => Some(if r == 0 { l } else { l % r }),
+                // An amount at least the width shifts every bit out.
+                BvBinOp::Shl => Some(if r >= u128::from(w) {
+                    0
+                } else {
+                    (l << r) & mask(w)
+                }),
+                BvBinOp::Lshr => Some(if r >= u128::from(w) { 0 } else { l >> r }),
             }
         }
         BvTerm::Shift { left, arg, amount } => {

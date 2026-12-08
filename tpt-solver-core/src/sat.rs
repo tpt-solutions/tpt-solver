@@ -81,6 +81,13 @@ pub struct CdclSolver {
     fuel: Fuel,
     cancel: Cancel,
     proof: Vec<Vec<i32>>,
+    /// Set once the clauses alone are unsatisfiable. Learnt clauses only follow
+    /// from the clauses, so this never needs undoing.
+    root_unsat: bool,
+    /// After an `Unsat` answer under assumptions: the assumptions that failed
+    /// (a subset of the assumption list, which together with the clauses is
+    /// unsatisfiable). Empty when the clauses alone are unsatisfiable.
+    failed: Vec<i32>,
 }
 
 /// Derive variable `v`'s initial branching polarity from a portfolio `seed`.
@@ -121,6 +128,8 @@ impl CdclSolver {
             fuel,
             cancel,
             proof: Vec::new(),
+            root_unsat: false,
+            failed: Vec::new(),
         }
     }
 
@@ -678,6 +687,14 @@ impl CdclSolver {
     }
 
     fn search(&mut self) -> SolveResult {
+        self.search_with(&[])
+    }
+
+    /// The CDCL loop with `assumptions` decided first, one per level. An
+    /// assumption that is already false makes the answer `Unsat` with the
+    /// failed set in `self.failed`. Without assumptions this is the plain
+    /// search.
+    fn search_with(&mut self, assumptions: &[i32]) -> SolveResult {
         loop {
             // The cancel check is cooperative and cheap (a single `Relaxed`
             // load): a portfolio caller that already has a checker-accepted
@@ -688,6 +705,25 @@ impl CdclSolver {
             }
             match self.propagate() {
                 Prop::Ok => {
+                    // Pending assumptions come first. Root propagation may already
+                    // assign every variable, so the model check must not run before them.
+                    if self.decision_level() < assumptions.len() {
+                        let p = assumptions[self.decision_level()];
+                        match self.value(p) {
+                            // Already implied: an empty level keeps the level
+                            // numbering aligned with the assumption list.
+                            Some(true) => self.trail_lim.push(self.trail.len()),
+                            Some(false) => {
+                                self.failed = self.analyze_final(p);
+                                return SolveResult::Unsat;
+                            }
+                            None => {
+                                self.trail_lim.push(self.trail.len());
+                                self.enqueue(p, None);
+                            }
+                        }
+                        continue;
+                    }
                     if self.unassigned == 0 {
                         return SolveResult::Sat;
                     }
@@ -725,6 +761,102 @@ impl CdclSolver {
         }
     }
 
+    /// The failed assumptions behind `p` being false: `p` itself, and the
+    /// assumptions whose propagation implies `!p`. Only decisions made for
+    /// assumptions have no reason, because the assumptions are decided before
+    /// any other variable.
+    fn analyze_final(&self, p: i32) -> Vec<i32> {
+        let mut core = vec![p];
+        if self.decision_level() == 0 {
+            return core;
+        }
+        let mut seen = vec![false; self.n_vars as usize];
+        seen[(p.unsigned_abs() as usize) - 1] = true;
+        for &lit in self.trail[self.trail_lim[0]..].iter().rev() {
+            let v = (lit.unsigned_abs() as usize) - 1;
+            if !seen[v] {
+                continue;
+            }
+            match self.reason[v] {
+                None => {
+                    if self.level[v] > 0 {
+                        core.push(lit);
+                    }
+                }
+                Some(c) => {
+                    for &q in &self.clauses[c].lits {
+                        let qv = (q.unsigned_abs() as usize) - 1;
+                        if qv != v && self.level[qv] > 0 {
+                            seen[qv] = true;
+                        }
+                    }
+                }
+            }
+        }
+        core
+    }
+
+    /// Makes variables `1..=n_vars` exist, if they do not already. New
+    /// variables start unassigned and with the default polarity.
+    fn grow(&mut self, n_vars: u32) {
+        let old = self.n_vars as usize;
+        let n = n_vars as usize;
+        if n <= old {
+            return;
+        }
+        self.n_vars = n_vars;
+        self.watchers.resize(2 * n, Vec::new());
+        self.assigns.resize(n, None);
+        self.level.resize(n, 0);
+        self.reason.resize(n, None);
+        self.activity.resize(n, 0.0);
+        self.polarity.resize(n, true);
+        self.heap_pos.resize(n, NOT_IN_HEAP);
+        self.unassigned += (n - old) as u32;
+        for v in old..n {
+            self.heap_insert(v);
+        }
+    }
+
+    /// Adds a clause at the root, between solves. Literals already false at the
+    /// root are dropped, and a clause already true there is skipped, so the
+    /// watch invariant holds. Returns `false` once the clauses are unsatisfiable.
+    fn add_root_clause(&mut self, lits: &[i32]) -> bool {
+        self.cancel_until(0);
+        if self.root_unsat {
+            return false;
+        }
+        let mut kept = Vec::with_capacity(lits.len());
+        for &l in lits {
+            match self.value(l) {
+                Some(true) => return true,
+                Some(false) => {}
+                None => kept.push(l),
+            }
+        }
+        if kept.is_empty() || !self.add_clause(&kept) {
+            self.root_unsat = true;
+            return false;
+        }
+        true
+    }
+
+    /// Solves under `assumptions` with a fresh `fuel` budget. Learnt clauses
+    /// are kept for the next call.
+    fn solve_assuming(&mut self, assumptions: &[i32], fuel: u64) -> SolveResult {
+        self.cancel_until(0);
+        self.failed.clear();
+        if self.root_unsat {
+            return SolveResult::Unsat;
+        }
+        self.fuel = Fuel::new(fuel);
+        let res = self.search_with(assumptions);
+        if res == SolveResult::Unsat && self.failed.is_empty() {
+            self.root_unsat = true;
+        }
+        res
+    }
+
     fn model(&self) -> Vec<bool> {
         let mut m = vec![false; self.n_vars as usize];
         let mut v = 0;
@@ -733,6 +865,61 @@ impl CdclSolver {
             v += 1;
         }
         m
+    }
+}
+
+/// The answer of [`IncrementalSat::solve_assuming`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssumingAnswer {
+    /// `Sat`, `Unsat`, or `Unknown` when the budget ran out.
+    pub result: SolveResult,
+    /// The model over the variables, for `Sat`: `model[v]` is variable `v + 1`.
+    pub model: Option<Vec<bool>>,
+    /// For `Unsat`: the failed assumptions. With the clauses, they are
+    /// unsatisfiable. Empty when the clauses alone are unsatisfiable.
+    pub failed: Vec<i32>,
+}
+
+/// A SAT solver that keeps its clauses and learnt clauses across calls, so
+/// that a sequence of queries under different assumptions shares its work.
+pub struct IncrementalSat {
+    solver: CdclSolver,
+}
+
+impl IncrementalSat {
+    /// An empty solver over `n_vars` variables (1-based DIMACS numbering).
+    #[must_use]
+    pub fn new(n_vars: u32) -> Self {
+        Self {
+            solver: CdclSolver::new(n_vars, Fuel::new(0), 0, Cancel::none()),
+        }
+    }
+
+    /// Makes variables `1..=n_vars` available. Existing clauses are unaffected.
+    pub fn ensure_vars(&mut self, n_vars: u32) {
+        self.solver.grow(n_vars);
+    }
+
+    /// Adds a clause. Returns `false` once the clauses are unsatisfiable.
+    pub fn add_clause(&mut self, lits: &[i32]) -> bool {
+        self.solver.add_root_clause(lits)
+    }
+
+    /// Solves the clauses under `assumptions` (literals that must hold), with
+    /// a budget of `fuel` steps.
+    pub fn solve_assuming(&mut self, assumptions: &[i32], fuel: u64) -> AssumingAnswer {
+        let result = self.solver.solve_assuming(assumptions, fuel);
+        let model = (result == SolveResult::Sat).then(|| self.solver.model());
+        let failed = if result == SolveResult::Unsat {
+            self.solver.failed.clone()
+        } else {
+            Vec::new()
+        };
+        AssumingAnswer {
+            result,
+            model,
+            failed,
+        }
     }
 }
 

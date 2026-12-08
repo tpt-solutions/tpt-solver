@@ -435,6 +435,18 @@ fn parse_error(format: Format, e: Located<crate::parsers::mps::MpsError>) -> Err
 
 fn solve_smtlib2(input: &str, opts: &Options, start: Clock) -> Result<Report, Error> {
     let script = parse_script_located(input).map_err(smt_located)?;
+    // A script with one `check-sat` is answered at that point, with the
+    // assertions in force there. Several queries need one answer each, which
+    // this report cannot carry: `reference::solve_bv_script` gives them for QF_BV.
+    let script = match script.check_count() {
+        0 => script,
+        1 => script.at_check(0).expect("the single check-sat exists"),
+        n => {
+            return Err(smt_error(SmtError::Unsupported(format!(
+                "{n} check-sat commands: each query needs its own answer, which a single report cannot carry"
+            ))));
+        }
+    };
 
     // Prefer linear arithmetic, then bit-vectors, then arrays, then propositional.
     match script.to_lra() {

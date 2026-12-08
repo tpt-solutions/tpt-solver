@@ -26,6 +26,7 @@ extern crate alloc;
 
 pub mod array;
 pub mod bv;
+pub mod bv_ops;
 pub mod cancel;
 pub mod engine;
 pub mod fuel;

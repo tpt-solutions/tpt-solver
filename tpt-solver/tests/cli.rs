@@ -149,12 +149,12 @@ fn parse_error_reports_the_line() {
 #[test]
 fn unsupported_smt_command_is_an_error() {
     let file = write(
-        "cli_push.smt2",
-        "(set-logic QF_LRA)\n(declare-fun x () Real)\n(push 1)\n(assert (> x 0))\n",
+        "cli_define_fun.smt2",
+        "(set-logic QF_LRA)\n(define-fun y () Real 1.0)\n(assert (> y 0))\n",
     );
     let out = bin().arg(&file).output().unwrap();
     assert_eq!(code(&out), 2);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("push"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("define-fun"));
 }
 
 #[test]

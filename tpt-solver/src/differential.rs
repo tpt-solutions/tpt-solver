@@ -380,6 +380,8 @@ fn bv_term_to_smt2(t: &BvTerm) -> String {
                 BvBinOp::Sub => "bvsub",
                 BvBinOp::Udiv => "bvudiv",
                 BvBinOp::Urem => "bvurem",
+                BvBinOp::Shl => "bvshl",
+                BvBinOp::Lshr => "bvlshr",
             };
             format!(
                 "({} {} {})",
@@ -448,7 +450,7 @@ fn gen_bv_term(rng: &mut Lcg, vars: u32, width: u8, depth: u32) -> BvTerm {
             BvTerm::constant(width, k).expect("well-formed")
         }
         2 | 3 => {
-            let op = match rng.below(8) {
+            let op = match rng.below(10) {
                 0 => BvBinOp::And,
                 1 => BvBinOp::Or,
                 2 => BvBinOp::Xor,
@@ -456,7 +458,9 @@ fn gen_bv_term(rng: &mut Lcg, vars: u32, width: u8, depth: u32) -> BvTerm {
                 4 => BvBinOp::Sub,
                 5 => BvBinOp::Mul,
                 6 => BvBinOp::Udiv,
-                _ => BvBinOp::Urem,
+                7 => BvBinOp::Urem,
+                8 => BvBinOp::Shl,
+                _ => BvBinOp::Lshr,
             };
             let l = gen_bv_term(rng, vars, width, depth - 1);
             let r = gen_bv_term(rng, vars, width, depth - 1);
@@ -469,6 +473,8 @@ fn gen_bv_term(rng: &mut Lcg, vars: u32, width: u8, depth: u32) -> BvTerm {
                 BvBinOp::Mul => BvTerm::mul(l, r),
                 BvBinOp::Udiv => BvTerm::udiv(l, r),
                 BvBinOp::Urem => BvTerm::urem(l, r),
+                BvBinOp::Shl => BvTerm::shl_by(l, r),
+                BvBinOp::Lshr => BvTerm::lshr_by(l, r),
             }
             .expect("same-width operands")
         }

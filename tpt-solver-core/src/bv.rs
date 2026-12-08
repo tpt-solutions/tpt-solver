@@ -57,6 +57,12 @@ pub enum BvBinOp {
     /// Unsigned remainder. A zero divisor gives the dividend, as in SMT-LIB
     /// `bvurem`.
     Urem,
+    /// Logical left shift by the value of the right operand. An amount at
+    /// least the width gives zero, as in SMT-LIB `bvshl`.
+    Shl,
+    /// Logical right shift by the value of the right operand. An amount at
+    /// least the width gives zero, as in SMT-LIB `bvlshr`.
+    Lshr,
 }
 
 /// A word-level bit-vector term.
@@ -227,6 +233,18 @@ impl BvTerm {
         BvTerm::boxed_bin(BvBinOp::Urem, lhs, rhs)
     }
 
+    /// Logical left shift of `lhs` by the value of `amount` (SMT-LIB `bvshl`).
+    /// Both operands must have the same width.
+    pub fn shl_by(lhs: BvTerm, amount: BvTerm) -> Option<BvTerm> {
+        BvTerm::boxed_bin(BvBinOp::Shl, lhs, amount)
+    }
+
+    /// Logical right shift of `lhs` by the value of `amount` (SMT-LIB
+    /// `bvlshr`). Both operands must have the same width.
+    pub fn lshr_by(lhs: BvTerm, amount: BvTerm) -> Option<BvTerm> {
+        BvTerm::boxed_bin(BvBinOp::Lshr, lhs, amount)
+    }
+
     /// Bitwise negation.
     #[allow(clippy::should_implement_trait)]
     pub fn not(arg: BvTerm) -> Option<BvTerm> {
@@ -375,6 +393,12 @@ pub fn eval_bv(term: &BvTerm, env: &[u128]) -> Option<u128> {
                     BvBinOp::Mul => Some(l.wrapping_mul(r) & mask(w)),
                     BvBinOp::Udiv => Some(if r == 0 { mask(w) } else { l / r }),
                     BvBinOp::Urem => Some(if r == 0 { l } else { l % r }),
+                    BvBinOp::Shl => Some(if r >= u128::from(w) {
+                        0
+                    } else {
+                        (l << r) & mask(w)
+                    }),
+                    BvBinOp::Lshr => Some(if r >= u128::from(w) { 0 } else { l >> r }),
                 }
             }
             BvTerm::Shift {
@@ -595,6 +619,47 @@ impl Blaster {
         self.add_bits(&inverted, &one, self.false_lit())
     }
 
+    /// A multiplexer: `if sel { a } else { b }`.
+    fn g_mux(&mut self, sel: i32, a: i32, b: i32) -> i32 {
+        let t = self.g_and(sel, a);
+        let nsel = self.g_not(sel);
+        let f = self.g_and(nsel, b);
+        self.g_or(t, f)
+    }
+
+    /// Logical shift of `x` by the unsigned value of `amt`, as a barrel
+    /// shifter: stage `i` shifts by `2^i` when bit `i` of `amt` is set. An
+    /// amount of at least `x.len()` gives zero without a separate check: the
+    /// stages shift by the set bits of `amt`, which add up to the amount, so
+    /// every bit is shifted out.
+    fn var_shift_bits(&mut self, x: &[i32], amt: &[i32], left: bool) -> Vec<i32> {
+        let w = x.len();
+        let mut cur = x.to_vec();
+        for (i, &sel) in amt.iter().enumerate() {
+            // `d` is 2^i, saturated: a stage with `d >= w` moves every bit out.
+            let d = if i < usize::BITS as usize {
+                1usize << i
+            } else {
+                usize::MAX
+            };
+            let zero = self.false_lit();
+            let shifted: Vec<i32> = (0..w)
+                .map(|j| {
+                    let src = if left {
+                        j.checked_sub(d)
+                    } else {
+                        j.checked_add(d).filter(|&k| k < w)
+                    };
+                    src.map_or(zero, |k| cur[k])
+                })
+                .collect();
+            cur = (0..w)
+                .map(|j| self.g_mux(sel, shifted[j], cur[j]))
+                .collect();
+        }
+        cur
+    }
+
     /// Unsigned restoring division. Returns `(quotient, remainder)`.
     ///
     /// Each step shifts the partial remainder left, brings in the next bit of
@@ -751,6 +816,8 @@ impl Blaster {
                     BvBinOp::Mul => Some(self.mul_bits(&l, &r)),
                     BvBinOp::Udiv => Some(self.udiv_bits(&l, &r).0),
                     BvBinOp::Urem => Some(self.udiv_bits(&l, &r).1),
+                    BvBinOp::Shl => Some(self.var_shift_bits(&l, &r, true)),
+                    BvBinOp::Lshr => Some(self.var_shift_bits(&l, &r, false)),
                     BvBinOp::And | BvBinOp::Or | BvBinOp::Xor => {
                         let mut out = Vec::with_capacity(l.len());
                         for k in 0..l.len().min(r.len()) {
@@ -1100,6 +1167,164 @@ pub fn solve_bv_formulas(var_count: u32, formulas: &[BvFormula], fuel: u64) -> O
             proof: ans.proof,
         })),
         SolveResult::Unknown => None,
+    }
+}
+
+/// The answer of [`IncrementalBv::check`].
+#[derive(Clone, Debug)]
+pub enum BvIncOutcome {
+    /// Satisfiable. The model satisfies every asserted formula and every
+    /// assumption, and it is checked before it is returned.
+    Sat(BvModel),
+    /// Unsatisfiable under the assumptions.
+    Unsat {
+        /// Indices into the assumption list of the failed assumptions. With the
+        /// asserted formulas, they are unsatisfiable.
+        failed: Vec<usize>,
+        /// A certificate for the asserted formulas with the failed assumptions,
+        /// from a one-shot solve, so it can be checked as any other UNSAT answer.
+        cert: BvUnsatCert,
+    },
+}
+
+/// A bit-vector solver with incremental checks (todo.md, Phase 3).
+///
+/// Formulas asserted at the base level stay for every check. Scopes, opened
+/// with [`push_scope`](IncrementalBv::push_scope), hold formulas that are
+/// retracted by [`pop_scope`](IncrementalBv::pop_scope), as SMT-LIB `push` and
+/// `pop` do. A scope's formulas are guarded by an activation literal, which
+/// every check assumes while the scope is open. The bit-blasting and the learnt
+/// clauses are shared across all checks.
+pub struct IncrementalBv {
+    var_count: u32,
+    blaster: Blaster,
+    var_bits: Vec<Vec<i32>>,
+    sat: crate::sat::IncrementalSat,
+    /// How many of the blaster's clauses have been given to `sat`.
+    synced: usize,
+    /// Formulas asserted at the base level.
+    permanent: Vec<BvFormula>,
+    /// Open scopes, innermost last: the activation literal and the formulas
+    /// asserted in the scope.
+    scopes: Vec<(i32, Vec<BvFormula>)>,
+}
+
+impl IncrementalBv {
+    /// An empty problem over `var_count` bit-vector variables, with ids
+    /// `0..var_count`.
+    #[must_use]
+    pub fn new(var_count: u32) -> Self {
+        Self {
+            var_count,
+            blaster: Blaster::new(),
+            var_bits: vec![Vec::new(); var_count as usize],
+            sat: crate::sat::IncrementalSat::new(1),
+            synced: 0,
+            permanent: Vec::new(),
+            scopes: Vec::new(),
+        }
+    }
+
+    /// Opens a scope. Formulas asserted until the matching `pop_scope` are
+    /// retracted by it.
+    pub fn push_scope(&mut self) {
+        let selector = self.blaster.fresh();
+        self.sync();
+        self.scopes.push((selector, Vec::new()));
+    }
+
+    /// Closes the innermost scope and retracts its formulas. Returns `false`
+    /// when no scope is open.
+    pub fn pop_scope(&mut self) -> bool {
+        let Some((selector, _)) = self.scopes.pop() else {
+            return false;
+        };
+        // Retiring the selector satisfies every guard clause of the scope for good.
+        self.sat.add_clause(&[-selector]);
+        true
+    }
+
+    /// The number of open scopes.
+    #[must_use]
+    pub fn scope_depth(&self) -> usize {
+        self.scopes.len()
+    }
+
+    /// Asserts `formula` in the innermost open scope, or at the base level when
+    /// no scope is open. `None` on malformed input, in which case nothing is
+    /// asserted.
+    pub fn assert_formula(&mut self, formula: BvFormula) -> Option<()> {
+        let lit = self.blaster.formula_lit(&formula, &mut self.var_bits)?;
+        self.sync();
+        match self.scopes.last_mut() {
+            Some((selector, asserted)) => {
+                self.sat.add_clause(&[-*selector, lit]);
+                asserted.push(formula);
+            }
+            None => {
+                self.sat.add_clause(&[lit]);
+                self.permanent.push(formula);
+            }
+        }
+        Some(())
+    }
+
+    /// Checks the formulas that are in force under `assumptions`, with a budget
+    /// of `fuel` SAT steps. `None` when the input is malformed or the budget
+    /// runs out.
+    pub fn check(&mut self, assumptions: &[BvFormula], fuel: u64) -> Option<BvIncOutcome> {
+        let mut lits: Vec<i32> = self.scopes.iter().map(|(sel, _)| *sel).collect();
+        let selector_count = lits.len();
+        for a in assumptions {
+            lits.push(self.blaster.formula_lit(a, &mut self.var_bits)?);
+        }
+        self.sync();
+        let answer = self.sat.solve_assuming(&lits, fuel);
+        let in_force: Vec<BvFormula> = self
+            .permanent
+            .iter()
+            .chain(self.scopes.iter().flat_map(|(_, asserted)| asserted))
+            .cloned()
+            .collect();
+        match answer.result {
+            SolveResult::Sat => {
+                let values = model_values(self.var_count, &self.var_bits, &answer.model?)?;
+                for f in in_force.iter().chain(assumptions) {
+                    if !formula_holds(f, &values)? {
+                        return None;
+                    }
+                }
+                Some(BvIncOutcome::Sat(BvModel { values }))
+            }
+            SolveResult::Unsat => {
+                // Failed selectors need no report: every open scope's formulas
+                // are in the core below, so the core covers them.
+                let failed: Vec<usize> = answer
+                    .failed
+                    .iter()
+                    .filter_map(|lit| lits.iter().position(|l| l == lit))
+                    .filter(|&i| i >= selector_count)
+                    .map(|i| i - selector_count)
+                    .collect();
+                let mut core = in_force;
+                core.extend(failed.iter().map(|&i| assumptions[i].clone()));
+                match solve_bv_formulas(self.var_count, &core, fuel)? {
+                    BvOutcome::Unsat(cert) => Some(BvIncOutcome::Unsat { failed, cert }),
+                    BvOutcome::Sat(_) => None,
+                }
+            }
+            SolveResult::Unknown => None,
+        }
+    }
+
+    /// Gives the SAT solver the variables and clauses the blaster has made since
+    /// the last call.
+    fn sync(&mut self) {
+        self.sat.ensure_vars(self.blaster.next_var - 1);
+        for clause in &self.blaster.clauses[self.synced..] {
+            self.sat.add_clause(clause);
+        }
+        self.synced = self.blaster.clauses.len();
     }
 }
 

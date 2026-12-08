@@ -427,6 +427,87 @@ pub struct BvCertified {
     pub proof: Option<Vec<Vec<i32>>>,
 }
 
+/// One checked answer of an incremental bit-vector script.
+#[derive(Clone, Debug)]
+pub struct BvCheck {
+    /// The engine's claim for this `check-sat`.
+    pub claim: SolveResult,
+    /// The kernel's verdict on `claim`.
+    pub verdict: Outcome,
+    /// Word value per variable id, present on a SAT claim.
+    pub model: Option<Vec<u128>>,
+}
+
+/// Runs an incremental bit-vector script and checks every answer with the
+/// kernel, in script order: one [`BvCheck`] per `check-sat`.
+///
+/// A SAT model is checked against the formulas in force at that check, and
+/// the solver's UNSAT certificate is checked on the core of that check. Returns
+/// `None` when a step is malformed or a check runs out of budget.
+pub fn solve_bv_script(
+    script: &crate::parsers::smtlib2::BvScript,
+    fuel: u64,
+) -> Option<Vec<BvCheck>> {
+    use crate::parsers::smtlib2::BvStep;
+    use tpt_solver_core::bv::{BvFormula, BvIncOutcome, IncrementalBv};
+
+    let mut inc = IncrementalBv::new(script.var_count);
+    // The formulas in force, mirrored from the steps: base level, then one list
+    // per open scope.
+    let mut base: Vec<BvFormula> = Vec::new();
+    let mut scopes: Vec<Vec<BvFormula>> = Vec::new();
+    let mut answers = Vec::new();
+    for step in &script.steps {
+        match step {
+            BvStep::Push => {
+                inc.push_scope();
+                scopes.push(Vec::new());
+            }
+            BvStep::Pop => {
+                if !inc.pop_scope() {
+                    return None;
+                }
+                scopes.pop();
+            }
+            BvStep::Assert(f) => {
+                inc.assert_formula(f.clone())?;
+                match scopes.last_mut() {
+                    Some(scope) => scope.push(f.clone()),
+                    None => base.push(f.clone()),
+                }
+            }
+            BvStep::Check(assumptions) => {
+                let mut in_force: Vec<BvFormula> = base.clone();
+                for scope in &scopes {
+                    in_force.extend(scope.iter().cloned());
+                }
+                let answer = match inc.check(assumptions, fuel)? {
+                    BvIncOutcome::Sat(model) => {
+                        let mut all = in_force;
+                        all.extend(assumptions.iter().cloned());
+                        BvCheck {
+                            claim: SolveResult::Sat,
+                            verdict: tpt_solver_check::bv::check_bv_formula_model(
+                                &all,
+                                &model,
+                                script.var_count,
+                            ),
+                            model: Some(model.values),
+                        }
+                    }
+                    BvIncOutcome::Unsat { cert, .. } => BvCheck {
+                        claim: SolveResult::Unsat,
+                        verdict: tpt_solver_check::bv::check_bv_unsat(&cert),
+                        model: None,
+                    },
+                };
+                answers.push(answer);
+            }
+        }
+    }
+    Some(answers)
+}
+
 /// Like [`solve_and_check_bv`], returning the model or proof with the verdict.
 pub fn solve_and_check_bv_certified(
     var_count: u32,

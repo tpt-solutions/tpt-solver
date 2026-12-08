@@ -18,8 +18,8 @@
 //!   stays *linear* (QF_LRA). Integer-sorted variables are handled as reals.
 //! * Bit vectors (`QF_BV`): `(_ BitVec n)` sorts with `n <= 128`, literals
 //!   `#x..`/`#b..`, operators `bvnot bvneg bvand bvor bvxor bvadd bvsub bvmul bvshl
-//!   bvlshr bvult concat ((_ extract i j) t)`. Shifts must be by constant
-//!   literals.
+//!   bvlshr bvult concat ((_ extract i j) t)`. Shifts accept a constant or a
+//!   variable amount.
 //! * Arrays (`QF_AX`): `(Array S T)` sorts, `select`/`store`, and constant
 //!   arrays via `((as const (Array S T)) v)`. The element universe is
 //!   non-negative 64-bit integers regardless of the declared index/value
@@ -44,8 +44,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
 use tpt_solver_core::array::{ArrAssertion, ArrayExpr, ElemExpr};
-use tpt_solver_core::bv::BvAssertion;
-use tpt_solver_core::bv::BvTerm;
+use tpt_solver_core::bv::{BvAssertion, BvFormula, BvTerm};
 use tpt_solver_core::lra::LinConstraint;
 use tpt_solver_core::rational::Rational;
 
@@ -552,10 +551,38 @@ struct Decl {
 }
 
 /// A parsed SMT-LIB2 script: the logic, declared symbols, and asserted formulas.
+///
+/// `decls` and `asserts` are the state after the last command, with `pop`
+/// applied. The commands themselves are kept in `events`, and each `check-sat`
+/// also records the state in force at that point, so that every query can be
+/// answered on its own.
 #[derive(Debug, Clone, Default)]
 pub struct Script {
     /// The value of `(set-logic ...)`, if the script names one.
     pub logic: Option<String>,
+    decls: Vec<Decl>,
+    asserts: Vec<Term>,
+    events: Vec<Event>,
+    checkpoints: Vec<Checkpoint>,
+    /// The declaration and assertion counts at each open `push`.
+    scopes: Vec<(usize, usize)>,
+}
+
+/// A command the solver acts on, in script order.
+#[derive(Debug, Clone)]
+enum Event {
+    Declare(Decl),
+    Assert(Term),
+    Push,
+    Pop,
+    /// A `check-sat`, or `check-sat-assuming` with its assumptions.
+    Check(Vec<Term>),
+}
+
+/// The state at one `check-sat`: the symbols and assertions in force, with the
+/// assumptions of that query added as assertions.
+#[derive(Debug, Clone)]
+struct Checkpoint {
     decls: Vec<Decl>,
     asserts: Vec<Term>,
 }
@@ -569,6 +596,26 @@ impl Script {
     /// The number of asserted formulas.
     pub fn assert_count(&self) -> usize {
         self.asserts.len()
+    }
+
+    /// The number of `check-sat` commands in the script.
+    pub fn check_count(&self) -> usize {
+        self.checkpoints.len()
+    }
+
+    /// The script as it stands at its `index`-th `check-sat`: the symbols and
+    /// assertions in force there, with that query's assumptions asserted.
+    /// Later commands are dropped, as SMT-LIB defines the answer. `None` when
+    /// there is no such `check-sat`.
+    #[must_use]
+    pub fn at_check(&self, index: usize) -> Option<Script> {
+        let point = self.checkpoints.get(index)?;
+        Some(Script {
+            logic: self.logic.clone(),
+            decls: point.decls.clone(),
+            asserts: point.asserts.clone(),
+            ..Script::default()
+        })
     }
 
     /// Lower to a QF_LRA problem: a conjunction of linear `<=` constraints.
@@ -653,6 +700,59 @@ impl Script {
             var_count: ctx.names.len() as u32,
             names: ctx.names.clone(),
             assertions,
+        })
+    }
+
+    /// Lower the script's commands to bit-vector steps, in order, for an
+    /// incremental solver. Every declared bit-vector symbol gets one id, so the
+    /// ids do not change when a scope is popped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SmtError::Unsupported`] for a bit-vector width outside
+    /// `1..=128`, for a symbol redeclared at another width, and for any formula
+    /// outside the QF_BV subset.
+    pub fn to_bv_incremental(&self) -> Result<BvScript, SmtError> {
+        let mut ctx = BvCtx::default();
+        let mut steps = Vec::new();
+        for event in &self.events {
+            match event {
+                Event::Declare(decl) => {
+                    if let Sort::BitVec(w) = decl.sort {
+                        if w == 0 || w > 128 {
+                            return Err(SmtError::Unsupported(format!(
+                                "bit-vector width {} out of the supported 1..=128",
+                                w
+                            )));
+                        }
+                        if ctx
+                            .lookup(&decl.name)
+                            .is_some_and(|(_, known)| known != w as u8)
+                        {
+                            return Err(SmtError::Unsupported(format!(
+                                "{:?} redeclared at another width",
+                                decl.name
+                            )));
+                        }
+                        ctx.intern(&decl.name, w as u8);
+                    }
+                }
+                Event::Assert(term) => steps.push(BvStep::Assert(bv_formula(term, &mut ctx)?)),
+                Event::Push => steps.push(BvStep::Push),
+                Event::Pop => steps.push(BvStep::Pop),
+                Event::Check(assumptions) => {
+                    let formulas = assumptions
+                        .iter()
+                        .map(|t| bv_formula(t, &mut ctx))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    steps.push(BvStep::Check(formulas));
+                }
+            }
+        }
+        Ok(BvScript {
+            var_count: ctx.names.len() as u32,
+            names: ctx.names,
+            steps,
         })
     }
 
@@ -1295,21 +1395,84 @@ fn apply_command(script: &mut Script, sexp: &Sexp) -> Result<(), SmtError> {
                         "more than {MAX_DECLARATIONS} declared symbols"
                     )));
                 }
+                script.events.push(Event::Declare(decl.clone()));
                 script.decls.push(decl);
             }
             None => return Err(SmtError::Parse(format!("malformed {}", head))),
         },
-        "define-fun" | "define-sort" | "declare-sort" | "push" | "pop" | "reset"
-        | "reset-assertions" | "check-sat-assuming" | "get-value" => {
+        "push" => {
+            for _ in 0..scope_count(items)? {
+                script
+                    .scopes
+                    .push((script.decls.len(), script.asserts.len()));
+                script.events.push(Event::Push);
+            }
+        }
+        "pop" => {
+            let count = scope_count(items)?;
+            if count > script.scopes.len() {
+                return Err(SmtError::Parse(format!(
+                    "pop {count} with only {} open scope(s)",
+                    script.scopes.len()
+                )));
+            }
+            for _ in 0..count {
+                if let Some((decls, asserts)) = script.scopes.pop() {
+                    script.decls.truncate(decls);
+                    script.asserts.truncate(asserts);
+                }
+                script.events.push(Event::Pop);
+            }
+        }
+        "check-sat" => record_check(script, Vec::new()),
+        "check-sat-assuming" => {
+            let Some(Sexp::List(list)) = items.get(1) else {
+                return Err(SmtError::Parse("check-sat-assuming expects a list".into()));
+            };
+            let assumptions = list
+                .iter()
+                .map(sexp_to_term)
+                .collect::<Result<Vec<_>, _>>()?;
+            record_check(script, assumptions);
+        }
+        "define-fun" | "define-sort" | "declare-sort" | "reset" | "reset-assertions"
+        | "get-value" => {
             return Err(SmtError::Unsupported(format!("command `{}`", head)));
         }
         "assert" => match items.get(1) {
-            Some(body) => script.asserts.push(sexp_to_term(body)?),
+            Some(body) => {
+                let term = sexp_to_term(body)?;
+                script.events.push(Event::Assert(term.clone()));
+                script.asserts.push(term);
+            }
             None => return Err(SmtError::Parse("assert without a formula".into())),
         },
         _ => {}
     }
     Ok(())
+}
+
+/// The count argument of `push` or `pop`: `(push)` opens one scope.
+fn scope_count(items: &[Sexp]) -> Result<usize, SmtError> {
+    match items.get(1) {
+        None => Ok(1),
+        Some(Sexp::Atom(a)) => a
+            .parse::<usize>()
+            .map_err(|_| SmtError::Parse(format!("bad scope count {a:?}"))),
+        Some(_) => Err(SmtError::Parse("scope count must be a numeral".into())),
+    }
+}
+
+/// Records a `check-sat` with its assumptions: the state in force, and the
+/// event for the bit-vector driver.
+fn record_check(script: &mut Script, assumptions: Vec<Term>) {
+    let mut asserts = script.asserts.clone();
+    asserts.extend(assumptions.iter().cloned());
+    script.checkpoints.push(Checkpoint {
+        decls: script.decls.clone(),
+        asserts,
+    });
+    script.events.push(Event::Check(assumptions));
 }
 
 fn parse_decl(head: &str, items: &[Sexp]) -> Option<Decl> {
@@ -1360,6 +1523,59 @@ impl BvCtx {
 
     fn lookup(&self, name: &str) -> Option<(u32, u8)> {
         self.idx.get(name).copied()
+    }
+}
+
+/// One step of an incremental bit-vector script.
+#[derive(Clone, Debug)]
+pub enum BvStep {
+    /// Open a scope.
+    Push,
+    /// Close the innermost scope, retracting its assertions.
+    Pop,
+    /// Assert a formula in the current scope.
+    Assert(BvFormula),
+    /// Check the formulas in force, with these assumptions.
+    Check(Vec<BvFormula>),
+}
+
+/// A script lowered for the incremental bit-vector solver.
+#[derive(Clone, Debug)]
+pub struct BvScript {
+    /// Number of bit-vector variables; ids are dense in `0..var_count`.
+    pub var_count: u32,
+    /// Variable names by id, for model display.
+    pub names: Vec<String>,
+    /// The commands, in order.
+    pub steps: Vec<BvStep>,
+}
+
+/// Lowers a Boolean term over bit-vectors to a formula. Conjunction, disjunction
+/// and negation are kept; comparisons are the atoms of [`collect_bv_assertions`].
+fn bv_formula(term: &Term, ctx: &mut BvCtx) -> Result<BvFormula, SmtError> {
+    match term {
+        Term::Bool(b) => Ok(BvFormula::Const(*b)),
+        Term::App(Op::And, args) => Ok(BvFormula::And(
+            args.iter()
+                .map(|a| bv_formula(a, ctx))
+                .collect::<Result<_, _>>()?,
+        )),
+        Term::App(Op::Or, args) => Ok(BvFormula::Or(
+            args.iter()
+                .map(|a| bv_formula(a, ctx))
+                .collect::<Result<_, _>>()?,
+        )),
+        Term::App(Op::Not, args) => match args.as_slice() {
+            [inner] => Ok(BvFormula::Not(Box::new(bv_formula(inner, ctx)?))),
+            _ => Err(SmtError::BadArity("not expects 1 argument".into())),
+        },
+        _ => {
+            let mut atoms = Vec::new();
+            collect_bv_assertions(term, ctx, &mut atoms)?;
+            Ok(BvFormula::And(
+                atoms.into_iter().map(BvFormula::Atom).collect(),
+            ))
+        }
     }
 }
 
@@ -1506,20 +1722,28 @@ fn bv_term(term: &Term, ctx: &BvCtx) -> Result<BvTerm, SmtError> {
                 }
                 Op::BvShl | Op::BvLShr => {
                     need(2)?;
-                    let amt = match &args[1] {
+                    let arg = a0()?;
+                    match &args[1] {
+                        // A literal amount takes the constant-shift circuit.
                         // Amounts >= any width collapse to "yield 0", so 128 is
                         // a faithful saturation point for widths <= 128.
-                        Term::BvLit(v, _) => Some((*v).min(128) as u8),
-                        _ => None,
-                    }
-                    .ok_or_else(|| {
-                        SmtError::Unsupported("shifts must be by a constant #x/#b literal".into())
-                    })?;
-                    let arg = a0()?;
-                    if *op == Op::BvShl {
-                        BvTerm::shl(arg, amt)
-                    } else {
-                        BvTerm::lshr(arg, amt)
+                        Term::BvLit(v, _) => {
+                            let amt = (*v).min(128) as u8;
+                            if *op == Op::BvShl {
+                                BvTerm::shl(arg, amt)
+                            } else {
+                                BvTerm::lshr(arg, amt)
+                            }
+                        }
+                        // Any other amount is a bit-vector term of the same width.
+                        other => {
+                            let amount = bv_term(other, ctx)?;
+                            if *op == Op::BvShl {
+                                BvTerm::shl_by(arg, amount)
+                            } else {
+                                BvTerm::lshr_by(arg, amount)
+                            }
+                        }
                     }
                     .ok_or_else(width_mismatch)
                 }
@@ -1888,6 +2112,40 @@ mod tests {
     }
 
     #[test]
+    fn bv_script_variable_shift_sat() {
+        // 1 << s == #x20 forces s == 5 at width 8.
+        let src = "
+(set-logic QF_BV)
+(declare-fun s () (_ BitVec 8))
+(assert (= (bvshl #x01 s) #x20))
+(check-sat)
+";
+        let script = parse_script(src).unwrap();
+        let prob = script.to_bv().unwrap();
+        let (claim, verdict) =
+            crate::reference::solve_and_check_bv(prob.var_count, &prob.assertions, 1_000_000);
+        assert_eq!(claim, tpt_solver_core::engine::SolveResult::Sat);
+        assert!(verdict.is_accept());
+    }
+
+    #[test]
+    fn bv_script_variable_shift_unsat() {
+        // A left shift of 1 is a power of two, so it can never equal #x03.
+        let src = "
+(set-logic QF_BV)
+(declare-fun s () (_ BitVec 8))
+(assert (= (bvshl #x01 s) #x03))
+(check-sat)
+";
+        let script = parse_script(src).unwrap();
+        let prob = script.to_bv().unwrap();
+        let (claim, verdict) =
+            crate::reference::solve_and_check_bv(prob.var_count, &prob.assertions, 1_000_000);
+        assert_eq!(claim, tpt_solver_core::engine::SolveResult::Unsat);
+        assert!(verdict.is_accept());
+    }
+
+    #[test]
     fn bv_script_unsat_with_concat_extract() {
         // concat(x, y) == 0xFF and extract(bits 7..=4) == 0x0 cannot both hold.
         let src = "
@@ -1960,11 +2218,8 @@ mod tests {
     #[test]
     fn unsupported_commands_are_errors_not_silent_no_ops() {
         for src in [
-            "(declare-fun x () Real)(push 1)(assert (> x 0))",
-            "(declare-fun x () Real)(pop 1)(assert (> x 0))",
             "(define-fun y () Real 1.0)(assert (> y 0))",
             "(declare-sort U 0)(assert (= 1 1))",
-            "(declare-fun x () Real)(check-sat-assuming (x))(assert (> x 0))",
             "(declare-fun x () Real)(get-value (x))(assert (> x 0))",
         ] {
             match parse_script(src) {
@@ -2066,7 +2321,8 @@ mod tests {
 
     #[test]
     fn errors_report_the_line_of_the_failing_command() {
-        let unsupported = "(set-logic QF_LRA)\n(declare-fun x () Real)\n(push 1)\n";
+        let unsupported =
+            "(set-logic QF_LRA)\n(declare-fun x () Real)\n(define-fun y () Real 1.0)\n";
         let e = parse_script_located(unsupported).unwrap_err();
         assert_eq!(e.line, 3);
         assert!(matches!(e.error, SmtError::Unsupported(_)));
