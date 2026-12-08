@@ -100,6 +100,8 @@ Then open <http://localhost:8000/>.
   argument, so a long-running browser solve has to be stopped by lowering the fuel.
 - **Same checker.** The browser runs the same certificate checker as the command line, so a verdict
   means the same thing in both places.
+- **One answer per script.** `solve` reports an error for a script with more than one
+  `check-sat`, because a single report cannot carry one answer per query.
 
 ## Modules and layout
 

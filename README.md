@@ -25,6 +25,10 @@ proofs, checked by tools like `drat-trim` and the machine-verified `cake_lpr`).
 - **SAT / UNSAT** — verified via LRAT/RUP certificate checking (Phase 2) and, for SAT
   answers, by substituting the model back into the original formula.
 - **LRA** — verified via Farkas certificates (Phase 3).
+- **QF_BV** — bit-vectors of width 1 to 128, bit-blasted onto the CDCL engine. Models are
+  checked by an independent evaluator, and UNSAT certificates by the kernel's replay.
+- **QF_AX** — ground arrays with `select` and `store`, checked by congruence-closure replay.
+- **Incremental** — assumptions and `push`/`pop` scopes reuse learnt clauses across queries.
 - The checker reports **three** outcomes — `Accept` / `Reject` / `Inconclusive` — so a
   real engine bug is never confused with a checker resource problem.
 
@@ -39,8 +43,10 @@ proofs, checked by tools like `drat-trim` and the machine-verified `cake_lpr`).
 ## Status
 
 Phases 0–6 (SAT/LRA/BV/array theories, certificate checking, parsers, portfolio
-solving, CLI proof and core export flags) are complete; Phase 7 is in progress. See
-[`todo.md`](todo.md) for the full phased plan and what's left.
+solving, CLI proof and core export flags) are complete. Phases 7 to 9 are in progress:
+gap fixes and packaging (7), BV division and signed comparison (8), and soundness
+hardening with array decidability (9). See [`todo.md`](todo.md) for the full phased plan
+and what's left.
 
 ## Building and testing
 

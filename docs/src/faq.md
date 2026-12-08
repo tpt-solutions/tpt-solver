@@ -22,6 +22,8 @@ sequential path.
 Yes. Gzip input is detected by its magic bytes and decompressed, so the file name
 does not matter.
 
-**Why is `push` rejected?**
-Incremental solving is not implemented. Silently ignoring `push` and `pop` could
-answer a different problem than the script states, so the solver refuses instead.
+**Are `push` and `pop` supported?**
+Yes, for SMT-LIB2 scripts. `push` and `pop` scope the assertions, so each `check-sat` sees
+only the assertions in force at that point. A single report has one verdict, so a script
+with several `check-sat` commands is refused by the CLI and the library `solve` functions.
+For QF_BV, `reference::solve_bv_script` answers each query separately, and checks each one.

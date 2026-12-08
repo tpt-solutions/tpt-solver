@@ -40,5 +40,6 @@ Uniform random 3-SAT at clause-to-variable ratio 4.26, for n in {20, 50, 75, 100
 seeds 1 to 3. These are the only instances in the repository. SATLIB and SMT-LIB
 benchmark sets are not vendored, because of their size and licensing.
 
-The weekly workflow (`.github/workflows/nightly.yml`, Sundays 03:17 UTC) runs both harnesses and keeps
-the results as artifacts.
+The weekly workflow (`.github/workflows/weekly.yml`, Sundays 03:17 UTC) runs both harnesses and keeps
+the results as artifacts. The same workflow's `soundness-sweeps` job runs the long ignored
+Z3 and witness tests, which are not benchmarks.

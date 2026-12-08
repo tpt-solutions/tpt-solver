@@ -38,7 +38,9 @@ Dual licensed under **MIT or Apache-2.0**, at your option. Copyright (c) 2026 TP
 - **Three input formats:** DIMACS CNF, SMT-LIB2, and free-format LP-MPS. Gzip-compressed input
   is detected from its contents.
 - **Theories:** propositional logic, QF_LRA, QF_BV (widths up to 128 bits), and QF_AX
-  (ground arrays). See [input formats and theories](#input-formats-and-theories).
+  (ground arrays). SMT-LIB2 scripts may use `push` and `pop`, and a QF_BV script with several
+  `check-sat` commands gets one checked answer for each. See
+  [input formats and theories](#input-formats-and-theories).
 - **Proof and core output.** UNSAT answers can write their checked certificate to a file, and
   can list the clauses or constraints needed for the contradiction.
 - **Bounded running time.** Fuel caps the engine's steps and `--timeout` caps wall-clock
@@ -152,7 +154,7 @@ user guide.
 | Format | Extensions | Theories | Notes |
 |--------|------------|----------|-------|
 | DIMACS CNF | `.cnf`, `.cnf.gz` | Propositional | Variable and clause-count caps reject oversized headers. Errors report line numbers. |
-| SMT-LIB2 | `.smt2`, `.smt` | QF_LRA, QF_BV, QF_AX, QF_SAT (via Tseitin CNF) | Unsupported commands such as `push`, `pop`, and `define-fun` are errors, not ignored. |
+| SMT-LIB2 | `.smt2`, `.smt` | QF_LRA, QF_BV, QF_AX, QF_SAT (via Tseitin CNF) | `push` and `pop` scope the assertions. `define-fun`, `define-sort`, `declare-sort`, `reset`, and `get-value` are errors, not ignored. A single report refuses more than one `check-sat`; QF_BV scripts can use `reference::solve_bv_script`. |
 | LP-MPS | `.mps` | QF_LRA feasibility | Free-format; the objective row is dropped. |
 
 ## Modules
@@ -160,13 +162,13 @@ user guide.
 | Module | Responsibility |
 |--------|----------------|
 | `parsers::dimacs` | DIMACS CNF parser, with line-numbered errors. |
-| `parsers::smtlib2` | SMT-LIB2 tokenizer, S-expression parser, term AST, and lowerings to QF_LRA, QF_BV, QF_AX, and QF_SAT. |
+| `parsers::smtlib2` | SMT-LIB2 tokenizer, S-expression parser, term AST, and lowerings to QF_LRA, QF_BV, QF_AX, and QF_SAT. The script keeps the assertions in force at each `check-sat`. |
 | `parsers::mps` | Free-format LP-MPS parser (`ROWS`, `COLUMNS`, `RHS`, `RANGES`, `BOUNDS`, `ENDATA`). Lowers to the same `LraProblem` as the SMT-LIB2 LRA path. |
 | `egraph` | Dependency-free e-graph preprocessing for the Boolean fragment (`and`, `or`, `not`, `xor`, `iff`, `ite`). Bounded like every other loop in the suite. |
 | `api` | One-call entry points, `solve_str` and `solve_file`, plus `check_proof_text`. Returns a `Report`. |
 | `policy` | Tiered, fail-closed fallback. `solve_certified` reseeds and rechecks a rejected SAT answer, then falls back to the reference DPLL, and finally returns `Unknown`. `solve_certified_portfolio` applies the same policy to the parallel path. |
 | `portfolio` | Parallel portfolio SAT solving: diverse CDCL workers race the same CNF on OS threads behind a cooperative cancellation flag. |
-| `reference` | Reference DPLL solver, and the `solve_and_check_*` entry points for CDCL, LRA, BV, and arrays. Each returns a `(claim, verdict)` pair. |
+| `reference` | Reference DPLL solver, and the `solve_and_check_*` entry points for CDCL, LRA, BV, and arrays. Each returns a `(claim, verdict)` pair. `solve_bv_script` answers each `check-sat` of an incremental QF_BV script and checks each one. |
 
 ## Cargo features
 
@@ -188,6 +190,11 @@ cargo bench -p tpt-solver --bench solve
 The differential tests against Z3 run inside `cargo test -p tpt-solver`. They run only when `z3` is
 on `PATH`, and otherwise do nothing, so offline runs stay green. The CI `differential-z3` job
 installs Z3 and runs them.
+
+The QF_BV differential covers widths 7 to 16 in the default run. The long sweeps are
+`#[ignore]`d: run them with `cargo test --release -p tpt-solver --lib -- --ignored`. They
+include the QF_BV differential at widths 17 to 128 and the QF_LRA differential over five
+seeds, and the scheduled job in `.github/workflows/weekly.yml` runs them with Z3 installed.
 
 ## Documentation
 

@@ -17,6 +17,7 @@ Dual licensed under **MIT or Apache-2.0**, at your option. Copyright (c) 2026 TP
 - [Why this crate is untrusted](#why-this-crate-is-untrusted)
 - [Theory coverage](#theory-coverage)
 - [Quick start](#quick-start)
+- [Incremental solving](#incremental-solving)
 - [Fuel and cancellation](#fuel-and-cancellation)
 - [Cargo features](#cargo-features)
 - [Design constraints](#design-constraints)
@@ -50,9 +51,15 @@ accepted it.
 | QF_LRA (linear real arithmetic) | `lra::fourier_motzkin`, `lra::fourier_motzkin_with_fuel` (UNSAT); `lra::lra_model` (SAT) | Farkas multipliers on UNSAT; rational model on SAT | `lra::check_farkas`, `lra::check_lra_model` |
 | QF_BV (bit-vectors, width 1 to 128) | `bv::solve_bv`, `bv::solve_bv_formulas` (via `bv::blast_bv` / `bv::blast_formulas`) | Model on SAT; unsatisfiability certificate on UNSAT | `bv` (independent evaluator and certificate checker) |
 | QF_AX (ground arrays, `select`/`store`) | `array::solve_arrays` | Congruence-closure certificate | `array` (certificate replay with the kernel's own union-find) |
+| Incremental SAT and BV (`sat::IncrementalSat`, `bv::IncrementalBv`) | `add_clause`, `solve_assuming`; `push_scope`, `pop_scope`, `check` | Model on SAT; failed assumptions on UNSAT (BV also gives a one-shot certificate for the failed set) | The one-shot checks, on the failed set |
 
 Bit-vector and array problems are reduced to the same CDCL engine as CNF, so their proofs
 are checked by the same propositional machinery.
+
+The bit-vector operators are addition, multiplication, unsigned division and remainder,
+signed comparison, and shifts by a constant or a variable amount. The `bv_ops` module builds
+rotates, extensions, overflow predicates, and signed division, remainder and modulo from
+them.
 
 ## Quick start
 
@@ -85,6 +92,14 @@ the empty clause on `Unsat`).
 
 To verify the answer, pass it to `tpt-solver-check`, or use the `tpt-solver` crate, whose
 `reference::solve_and_check_cdcl` runs the solve and the check together.
+
+## Incremental solving
+
+`sat::IncrementalSat` and `bv::IncrementalBv` keep their clauses and learnt clauses between
+queries, so a sequence of checks under different assumptions shares its work. An `Unsat`
+answer names the assumptions that failed. Those, together with the clauses, are
+unsatisfiable. The incremental BV solver also gives a certificate for them, which the
+checker validates the same way as a one-shot answer.
 
 ## Fuel and cancellation
 
@@ -129,9 +144,10 @@ With default features the crate has no runtime dependencies.
 | `fuel` | The fuel accounting that bounds every loop. |
 | `memory` | Arena and trail-stack memory for O(1) backtracking. |
 | `cancel` | Cooperative cancellation flag, polled once per search step. |
-| `sat` | CDCL engine: two-watched literals, VSIDS, restarts, clause deletion, first-UIP analysis, and proof emission (`solve_cnf`, `SatAnswer`). |
+| `sat` | CDCL engine: two-watched literals, VSIDS, restarts, clause deletion, first-UIP analysis, and proof emission (`solve_cnf`, `SatAnswer`). `IncrementalSat` keeps clauses and learnt clauses across solves under assumptions. |
 | `lra` | QF_LRA: Fourier–Motzkin for UNSAT with Farkas certificates, and a two-phase Simplex (`lra_model`) for model extraction. |
-| `bv` | QF_BV: word-level terms over widths 1 to 128, a Boolean formula layer, and eager bit-blasting onto the CDCL engine. Includes add, multiply, unsigned division and remainder, and signed comparison. |
+| `bv` | QF_BV: word-level terms over widths 1 to 128, a Boolean formula layer, and eager bit-blasting onto the CDCL engine. Includes add, multiply, unsigned division and remainder, signed comparison, and shifts by a constant or a variable amount. `IncrementalBv` adds `push`/`pop` scopes and checks under assumptions. |
+| `bv_ops` | Derived bit-vector operations built from the primitive terms: rotates, zero and sign extension, overflow predicates, and signed division, remainder and modulo. |
 | `array` | QF_AX: ground positive equalities over `select`/`store`, solved by congruence closure with index case splits and Skolem witnesses. |
 | `engine` | `SolveResult` (`Sat`/`Unsat`/`Unknown`) and the orchestration types that tie the theories together. |
 | `kani_harnesses` | Kani proof harnesses, compiled only under `cfg(kani)`, for fuel, literal packing, and trail/arena backtracking. |
@@ -145,7 +161,7 @@ cargo test  -p tpt-solver-core
 # Model-check the cancellation flag's concurrency under loom:
 RUSTFLAGS="--cfg loom" cargo test -p tpt-solver-core --release --features loom --test loom_cancel -- --test-threads=1
 
-# Prove the fuel, literal-packing and backtracking harnesses (needs the Kani toolchain):
+# Prove the fuel, literal-packing and backtracking harnesses (needs the Kani toolchain; the scheduled `weekly.yml` job runs it):
 cargo kani -p tpt-solver-core
 ```
 
@@ -157,6 +173,9 @@ The test suite includes:
 - **Regression seeds** in `proptest-regressions/`, which replay failures found earlier.
 - **Kani proofs** of the bounded properties above.
 - **Loom** interleaving tests of `cancel::Cancel`.
+- **Incremental and derived-operation tests** (`incremental_sat`, `bv_incremental`, `bv_ops`,
+  `bv_division`): each answer is checked against the one-shot solver, and the derived
+  operations are checked against integer semantics at small widths.
 
 Fuzzing of the parsers that feed this crate lives in the `fuzz/` directory of the repository.
 

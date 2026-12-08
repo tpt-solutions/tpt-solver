@@ -177,6 +177,8 @@ CI builds the wheel on several Python versions and runs this suite.
 ## Limitations
 
 - **No Python-side optimization or model enumeration.** The bindings return one answer per call.
+- **One `check-sat` per script.** A script with several is reported as an error. The Rust
+  `reference::solve_bv_script` answers each query separately.
 - **`check` validates; it does not generate.** It checks a proof you supply. To get a proof, call
   `solve` or `solve_cnf` with `proof=True`.
 - **Same limits as the Rust crates.** Bit-vectors are at most 128 bits wide, arrays are QF_AX ground
