@@ -25,25 +25,46 @@ All notable changes to tpt-solver are recorded here. The format is based on
 - Caps on DIMACS clause count and clause length, and on MPS and SMT-LIB2 variable
   counts.
 - mdBook user guide in `docs/`.
+- Incremental solving in `tpt-solver-core`: `sat::IncrementalSat` keeps its clauses and
+  learnt clauses across calls, solves under assumptions, and reports the failed
+  assumptions. `bv::IncrementalBv` adds `push`/`pop` scopes over QF_BV formulas.
+- QF_BV shifts by a variable amount: `bvshl` and `bvlshr` accept an amount that is not a
+  constant, as in SMT-LIB2.
+- SMT-LIB2 `push` and `pop` take effect, and `check-sat-assuming` is accepted.
+  `reference::solve_bv_script` answers every `check-sat` of a QF_BV script, and the kernel
+  checks each answer.
+- Core helpers in `bv_ops`: rotates, zero and sign extension, overflow predicates for add,
+  subtract and multiply, and signed division, remainder and modulo.
+- Long, ignored soundness tests: a Z3 differential for QF_LRA over five seeds and one for
+  QF_BV at widths 17 to 128. A scheduled job in `.github/workflows/weekly.yml` runs them
+  with Z3 installed.
 
 ### Changed
 
 - `--bench` is now the `bench` subcommand.
 - The CLI exit status for an answer the checker refused is `1`.
-- Unsupported SMT-LIB2 commands (`push`, `pop`, `define-fun` and others) are errors,
-  where they used to be silently ignored.
+- Unsupported SMT-LIB2 commands (`define-fun`, `define-sort`, `declare-sort`, `reset` and
+  `get-value`) are errors, where they used to be silently ignored. `push` and `pop` now
+  scope the assertions. A single report refuses a script with more than one `check-sat`;
+  use `reference::solve_bv_script` for QF_BV.
 - Farkas certificate files print multipliers as `n` or `n/d`, where they used to
   print the `Debug` form.
-- `todo.md` and `spec.txt` moved to `docs/internal/`.
+- `todo.md` and `spec.txt` are at the repository root.
+- The benchmark harness is `tpt-benchmark`, pinned by git revision, in place of criterion,
+  which needed a Rust newer than the 1.85 MSRV.
+- Kani proof harnesses run in the scheduled job rather than on every CI run.
 
 ### Fixed
 
 - The QF_BV proof note is only printed for UNSAT answers.
 - The `changelog` manifest key, which Cargo rejected, is removed.
 - The egraph rule table reports malformed rules as errors instead of panicking.
+- Fourier–Motzkin elimination charges fuel for row copies and pair scans, so the budget
+  bounds the work done in each step.
 
 ## Earlier history
 
-Phases 0 through 6 of the project plan are recorded in `docs/internal/todo.md`. They
+Phases 0 through 6 of the project plan are recorded in `todo.md`. They
 cover the certified CDCL engine, Simplex and Farkas certificates, bit-vector and
-array theories, the parsers, the parallel portfolio, and the initial CLI.
+array theories, the parsers, the parallel portfolio, and the initial CLI. Phases 7 to 9 are in progress
+and are tracked in the same file.

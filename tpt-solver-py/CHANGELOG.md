@@ -18,5 +18,7 @@ This package is not published to PyPI yet. It is built from source with maturin.
 
 ### Changed
 
+- A script with several `check-sat` commands is reported as an error. SMT-LIB2 `push` and `pop`
+  scope the assertions.
 - **PyO3 upgraded**, and the wheel is built by the Python workflow in CI.
 - **Rust dependencies** were updated by Dependabot.

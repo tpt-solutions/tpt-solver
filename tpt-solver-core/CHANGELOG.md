@@ -20,12 +20,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **QF_AX disequalities** with clashes that the kernel can check.
 - **QF_AX model search** that tries index equalities and candidate pairs from the input
   terms, cheapest equalities first.
+- **Variable-amount shifts** (`BvTerm::shl_by`, `BvTerm::lshr_by`). An amount of at least
+  the width gives zero.
+- **`bv_ops` module**: rotate left and right, zero and sign extension, unsigned and signed
+  overflow predicates for add, subtract and multiply, and signed division, remainder and
+  modulo.
+- **`sat::IncrementalSat`**: a SAT solver that keeps its clauses and learnt clauses across
+  calls, solves under assumptions, and reports the failed assumptions.
+- **`bv::IncrementalBv`**: incremental QF_BV with `push_scope` and `pop_scope`, and checks
+  under assumptions. An UNSAT answer carries a one-shot certificate for its core.
 
 ### Changed
 
 - **Strict linear inequalities in QF_LRA are exact.**
 - **Fourier–Motzkin elimination is bounded by fuel**, so a large system returns `Unknown`
   when the budget runs out.
+- **Fourier–Motzkin charges fuel for row copies and pair scans**, so the budget covers
+  that work too.
 
 ### Fixed
 

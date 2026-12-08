@@ -16,3 +16,8 @@ This crate is not published to crates.io (`publish = false`). Its version follow
 - **Browser playground** (`web/index.html`) that runs the certified solver entirely in the
   browser. It is published with the project's documentation.
 - **Build for the browser** with `wasm-pack build tpt-solver-wasm --target web`.
+
+### Changed
+
+- A script with more than one `check-sat` is reported as an error. SMT-LIB2 `push` and `pop`
+  scope the assertions. See the `tpt-solver` changelog.

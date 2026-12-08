@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > to crates.io. Its version is pinned at `0.0.0` to signal that it tracks the main workspace
 > rather than shipping independently.
 
+## [Unreleased]
+
+### Changed
+
+- The README is expanded with prerequisites, the target table, how to run and reproduce a
+  crash, corpus guidance, and the CI smoke test.
+
 ## [0.0.0] — 2026-08-31
 
 Fuzzing scaffolding for the `tpt-solver` suite, introduced alongside the Phase 4 periphery.

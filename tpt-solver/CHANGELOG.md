@@ -19,6 +19,19 @@ the parts that are specific to this crate.
   and the index case splits of the core engine.
 - **Array differential ratchet.** The count of undecided array cases is recorded and may only go
   down.
+- **`reference::solve_bv_script`** answers each `check-sat` of a QF_BV script with the formulas
+  in force at that point. The kernel checks every answer.
+- **Shifts by a variable amount** in SMT-LIB2: `bvshl` and `bvlshr` accept a non-constant amount.
+- **Long Z3 differentials**, ignored by default and run by the scheduled job: QF_LRA over five
+  seeds, and QF_BV at widths 17 to 128.
+
+### Changed
+
+- SMT-LIB2 `push` and `pop` scope the assertions instead of being errors. `check-sat-assuming`
+  is accepted, and its assumptions are asserted for that check. `define-fun`, `define-sort`,
+  `declare-sort`, `reset` and `get-value` are still errors.
+- A script with more than one `check-sat` is an error in a single report, because the report
+  carries one verdict. QF_BV scripts can use `reference::solve_bv_script` instead.
 
 ### Fixed
 
