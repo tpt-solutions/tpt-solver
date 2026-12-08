@@ -151,6 +151,7 @@ pub fn parse_dimacs_located(input: &str) -> Result<Problem, Located<DimacsError>
     for (idx, line) in input.lines().enumerate() {
         process(line).map_err(|error| Located {
             line: idx + 1,
+            column: 0,
             error,
         })?;
     }
@@ -160,6 +161,7 @@ pub fn parse_dimacs_located(input: &str) -> Result<Problem, Located<DimacsError>
         if clauses.len() >= MAX_CLAUSES {
             return Err(Located {
                 line: 0,
+                column: 0,
                 error: DimacsError::TooManyClauses,
             });
         }
@@ -169,6 +171,7 @@ pub fn parse_dimacs_located(input: &str) -> Result<Problem, Located<DimacsError>
     if !header_seen && max_var == 0 {
         return Err(Located {
             line: 0,
+            column: 0,
             error: DimacsError::MissingHeader,
         });
     }

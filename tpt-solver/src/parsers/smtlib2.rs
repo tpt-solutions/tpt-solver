@@ -106,15 +106,24 @@ enum Tok {
 
 /// Split `input` into tokens. Each token comes with the 1-based line it starts on,
 /// so that a failing command can be reported by line.
-fn tokenize(input: &str) -> Result<(Vec<Tok>, Vec<usize>), Located<SmtError>> {
+/// A token stream with the (line, column) at which each token starts.
+type Positions = Vec<(usize, usize)>;
+
+fn tokenize(input: &str) -> Result<(Vec<Tok>, Positions), Located<SmtError>> {
     let bytes: Vec<char> = input.chars().collect();
-    // The line of every character, so a token knows where it starts.
     let mut line_at = Vec::with_capacity(bytes.len());
+    // The 1-based column of every character, counted in characters.
+    let mut col_at = Vec::with_capacity(bytes.len());
     let mut line = 1usize;
+    let mut col = 1usize;
     for &c in &bytes {
         line_at.push(line);
+        col_at.push(col);
         if c == '\n' {
             line += 1;
+            col = 1;
+        } else {
+            col += 1;
         }
     }
     let mut toks = Vec::new();
@@ -135,13 +144,13 @@ fn tokenize(input: &str) -> Result<(Vec<Tok>, Vec<usize>), Located<SmtError>> {
         }
         if c == '(' {
             toks.push(Tok::LParen);
-            lines.push(line_at[i]);
+            lines.push((line_at[i], col_at[i]));
             i += 1;
             continue;
         }
         if c == ')' {
             toks.push(Tok::RParen);
-            lines.push(line_at[i]);
+            lines.push((line_at[i], col_at[i]));
             i += 1;
             continue;
         }
@@ -157,11 +166,12 @@ fn tokenize(input: &str) -> Result<(Vec<Tok>, Vec<usize>), Located<SmtError>> {
         if i == start {
             return Err(Located {
                 line: line_at[i],
+                column: col_at[i],
                 error: SmtError::Parse(format!("unexpected character '{}'", c)),
             });
         }
         toks.push(Tok::Atom(bytes[start..i].iter().collect()));
-        lines.push(line_at[start]);
+        lines.push((line_at[start], col_at[start]));
     }
     Ok((toks, lines))
 }
@@ -1382,11 +1392,9 @@ pub fn parse_script_located(input: &str) -> Result<Script, Located<SmtError>> {
     let mut script = Script::default();
     for (k, sexp) in sexps.iter().enumerate() {
         apply_command(&mut script, sexp).map_err(|error| Located {
-            line: starts
-                .get(k)
-                .and_then(|&t| lines.get(t))
-                .copied()
-                .unwrap_or(0),
+            // The command is located at its opening parenthesis.
+            line: starts.get(k).and_then(|&t| lines.get(t)).map_or(0, |p| p.0),
+            column: starts.get(k).and_then(|&t| lines.get(t)).map_or(0, |p| p.1),
             error,
         })?;
     }
@@ -1399,7 +1407,7 @@ pub fn parse_script(input: &str) -> Result<Script, SmtError> {
 }
 
 fn whole_document(error: SmtError) -> Located<SmtError> {
-    Located { line: 0, error }
+    Located { line: 0, column: 0, error }
 }
 
 /// The token index at which each top-level item of `toks` starts, in order.

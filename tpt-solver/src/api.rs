@@ -266,11 +266,14 @@ pub enum Error {
     /// The format was not given and could not be detected.
     UnknownFormat,
     /// The input is malformed. `line` is 1-based, or `0` for the whole document.
+    /// `column` is 1-based, or `0` when the position within the line is unknown.
     Parse {
         /// The format the input was parsed as.
         format: Format,
         /// The line the error was found on, or `0`.
         line: usize,
+        /// The column of the construct the error was found in, or `0`.
+        column: usize,
         /// What went wrong.
         message: String,
     },
@@ -292,12 +295,19 @@ impl fmt::Display for Error {
             Error::Parse {
                 format,
                 line,
+                column,
                 message,
             } => {
                 if *line == 0 {
                     write!(f, "{} parse error: {}", format, message)
-                } else {
+                } else if *column == 0 {
                     write!(f, "{} parse error at line {}: {}", format, line, message)
+                } else {
+                    write!(
+                        f,
+                        "{} parse error at line {}, column {}: {}",
+                        format, line, column, message
+                    )
                 }
             }
             Error::Unsupported(what) => write!(f, "unsupported: {}", what),
@@ -412,6 +422,8 @@ fn solve_now(input: &str, format: Format, opts: &Options, start: Clock) -> Resul
             let problem = parse_dimacs_located(input).map_err(|e| Error::Parse {
                 format,
                 line: e.line,
+                column: e.column,
+
                 message: e.error.to_string(),
             })?;
             Ok(solve_cnf(&problem, opts, start))
@@ -429,6 +441,8 @@ fn parse_error(format: Format, e: Located<crate::parsers::mps::MpsError>) -> Err
     Error::Parse {
         format,
         line: e.line,
+        column: e.column,
+
         message: e.error.to_string(),
     }
 }
@@ -533,6 +547,8 @@ fn smt_error(e: SmtError) -> Error {
     Error::Parse {
         format: Format::SmtLib2,
         line: 0,
+        column: 0,
+
         message: e.to_string(),
     }
 }
@@ -541,6 +557,8 @@ fn smt_located(e: Located<SmtError>) -> Error {
     Error::Parse {
         format: Format::SmtLib2,
         line: e.line,
+        column: e.column,
+
         message: e.error.to_string(),
     }
 }
@@ -716,6 +734,8 @@ pub fn check_proof_text(problem: &str, format: Format, proof: &str) -> Result<Ou
             let p = parse_dimacs_located(problem).map_err(|e| Error::Parse {
                 format,
                 line: e.line,
+                column: e.column,
+
                 message: e.error.to_string(),
             })?;
             let clauses = parse_drat_text(proof)?;
@@ -753,6 +773,8 @@ fn parse_drat_text(text: &str) -> Result<Vec<Vec<i32>>, Error> {
             let lit: i32 = tok.parse().map_err(|_| Error::Parse {
                 format: Format::Dimacs,
                 line: idx + 1,
+                column: 0,
+
                 message: format!("expected an integer literal, found '{}'", tok),
             })?;
             if lit == 0 {
@@ -766,6 +788,8 @@ fn parse_drat_text(text: &str) -> Result<Vec<Vec<i32>>, Error> {
         return Err(Error::Parse {
             format: Format::Dimacs,
             line: 0,
+            column: 0,
+
             message: "proof ends in the middle of a clause (missing final 0)".into(),
         });
     }
@@ -783,6 +807,8 @@ fn check_farkas_text(constraints: &[LinConstraint], text: &str) -> Result<Outcom
         let bad = || Error::Parse {
             format: Format::Mps,
             line: idx + 1,
+            column: 0,
+
             message: format!("expected 'index multiplier', found '{}'", line),
         };
         let index: usize = parts.next().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
@@ -790,6 +816,8 @@ fn check_farkas_text(constraints: &[LinConstraint], text: &str) -> Result<Outcom
         let slot = multipliers.get_mut(index).ok_or_else(|| Error::Parse {
             format: Format::Mps,
             line: idx + 1,
+            column: 0,
+
             message: format!(
                 "constraint index {} is out of range (problem has {})",
                 index,
