@@ -379,8 +379,9 @@ Plan: `C:\Users\Phillip\.claude\plans\review-project-fix-any-vivid-quokka.md`.
       The dependent crates can only be dry-run after core is published.
 - [x] cargo-dist release (six targets, shell and PowerShell installers, sha256
       checksums) generated into `.github/workflows/release.yml`; README badges.
-- [~] GHCR `Dockerfile` written (multi-stage, Rust 1.85 build). Not built or tested:
-      Docker is not available here. No publish workflow was added.
+- [x] GHCR `Dockerfile` (multi-stage, Rust 1.85 build). Built locally with Docker Desktop
+      and run on a CNF and an SMT-LIB QF_BV file (both answered and kernel-verified). No
+      publish workflow was added; that still needs a decision on registry and tags.
 - [x] CI: Linux/Windows/macOS test matrix, blocking `cargo-deny`, `cargo doc -D
       warnings`, `no_std` build of core/check for `wasm32-unknown-unknown`, rust-cache,
       Dependabot.
@@ -431,7 +432,8 @@ Plan: `C:\Users\Phillip\.claude\plans\review-project-fix-any-vivid-quokka.md`.
 - [x] `tpt-solver-core/tests/bv_division.rs`: every constant pair at widths 1–4 against SMT-LIB, plus a variable-dividend model check
 - [x] Variable shifts (`bvshl`/`bvlshr` with a non-constant amount, barrel shifter in `bv.rs`), rotates, zero/sign extension, and unsigned/signed add/sub/mul overflow predicates in `tpt-solver-core/src/bv_ops.rs`
 - [x] Signed division in the core: `bv_ops::sdiv`, `srem`, `smod` (SMT-LIB `bvsdiv`/`bvsrem`/`bvsmod`), built from `udiv`/`urem` on absolute values. Checked on every constant pair at widths 1–4 (`tpt-solver-core/tests/bv_signed_div.rs`), and end-to-end through the SMT-LIB parser (`tpt-solver/tests/bv_signed_script.rs`, including the zero-divisor cases)
-- [~] Not yet wired into the SMT-LIB parser: rotates (`rotate_left`/`rotate_right`), `sign_extend`/`zero_extend`, and the overflow predicates. They exist in the core only, so `.smt2` input still cannot name them.
+- [x] Rotates and extensions are wired into the SMT-LIB parser as `((_ rotate_left i) t)`, `((_ rotate_right i) t)`, `((_ zero_extend i) t)` and `((_ sign_extend i) t)` (`tpt-solver/tests/bv_indexed_script.rs`). Rotation amounts are taken modulo the width, as SMT-LIB defines them.
+- [~] The overflow predicates are still core-only. They have no standard SMT-LIB name (the names that exist are solver extensions), so no parser syntax was chosen for them.
 - [x] Commit: `022ddec` (Phase 8 and the BV/incremental work) and `3a60c11` (signed division), both on master, not pushed.
 - [ ] Bump the git pin in tpt-invariant's `tpt-invariant-core/Cargo.toml` to a revision that is on GitHub. Blocked: `022ddec` and `3a60c11` exist only locally, and a pin to them would not build for anyone else. Needs a push first.
 - Known: `differential::differential_array_vs_z3_when_available` fails on a clean HEAD too (QF_ALIA case 5 disagrees with Z3). Not caused by this phase
@@ -508,11 +510,13 @@ the Z3 differential caught and the existing checks did not.
       `build_model` self-check becomes `Stuck`, so the case counts as undecided. This
       is by design, since an incomplete model construction is "could not decide".
       The signal for it is the Z3 ratchet (11 of 40 undecided), not a raw-model check.
-- [ ] Line-by-line audit of the BV blaster (`tpt-solver-core/src/bv.rs`) for widths
-      above 16. The Z3 differential now reaches 128 (`differential_bv_high_width_vs_z3_when_available`
-      at 17–64 in the normal suite; `bv_high_width_vs_z3_long` at 17–128, ignored), so the
-      remaining gap is a read of the width-boundary code (the `1u128 << w` and 128-bit mask
-      paths), not coverage. Still a manual review; not done in this pass.
+- [~] Audit of the BV blaster (`tpt-solver-core/src/bv.rs`) for widths above 16. The Z3
+      differential reaches 128 (`differential_bv_high_width_vs_z3_when_available` at 17–64 in
+      the normal suite; `bv_high_width_vs_z3_long` at 17–128, ignored). A manual read of the
+      width-boundary code found no fault: the evaluator's masks and shifts (`mask`, `Shl`,
+      `Lshr`, `Shift`, `Extract`, `Concat`), the barrel shifter, the restoring divider (w+1
+      partial remainder), the multiplier's truncated partial products, the ripple adder and
+      `ult_lit`. Not yet read: the `sub`/`neg` and `slt` lowering paths at width 128.
 - [x] Change the Phase 5 audit note to say it predates the QF_AX fix.
 
 ### 9c — Array decidability (design first, no code yet)
