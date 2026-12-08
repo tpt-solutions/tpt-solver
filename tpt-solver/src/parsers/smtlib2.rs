@@ -9,8 +9,11 @@
 //! ## Supported subset
 //!
 //! * Commands: `set-logic`, `set-option`, `declare-fun`/`declare-const`,
-//!   `assert`, `check-sat`, `get-model`, `exit`, `push`/`pop` (accepted/no-op),
-//!   `reset`.
+//!   `assert`, `check-sat`, `check-sat-assuming`, `get-model`, `exit`, and
+//!   `push`/`pop`, which scope the declarations and assertions. A script with
+//!   several `check-sat` commands gets one answer per query only through
+//!   `reference::solve_bv_script`. `define-fun`, `define-sort`, `declare-sort`,
+//!   `reset`, `reset-assertions` and `get-value` are errors, not ignored.
 //! * Boolean connectives `and or not => xor ite` and comparison `= < <= > >=`.
 //!   Strict `<`/`>` are exact: they become strict [`LinConstraint`]s, not their
 //!   non-strict counterparts.
@@ -247,6 +250,12 @@ pub(crate) enum Op {
     BvUdiv,
     /// Unsigned remainder.
     BvUrem,
+    /// Signed division, rounding toward zero.
+    BvSdiv,
+    /// Signed remainder, with the sign of the dividend.
+    BvSrem,
+    /// Signed modulus, with the sign of the divisor.
+    BvSmod,
     Concat,
     Select,
     Store,
@@ -307,6 +316,9 @@ fn op_from_str(s: &str) -> Option<Op> {
         "bvslt" => Op::BvSlt,
         "bvudiv" => Op::BvUdiv,
         "bvurem" => Op::BvUrem,
+        "bvsdiv" => Op::BvSdiv,
+        "bvsrem" => Op::BvSrem,
+        "bvsmod" => Op::BvSmod,
         "concat" => Op::Concat,
         "select" => Op::Select,
         "store" => Op::Store,
@@ -1290,6 +1302,9 @@ impl Encoder {
                 | Op::BvSlt
                 | Op::BvUdiv
                 | Op::BvUrem
+                | Op::BvSdiv
+                | Op::BvSrem
+                | Op::BvSmod
                 | Op::Concat
                 | Op::Select
                 | Op::Store,
@@ -1701,6 +1716,18 @@ fn bv_term(term: &Term, ctx: &BvCtx) -> Result<BvTerm, SmtError> {
                 Op::BvUrem => {
                     need(2)?;
                     BvTerm::urem(a0()?, a1()?).ok_or_else(width_mismatch)
+                }
+                Op::BvSdiv => {
+                    need(2)?;
+                    tpt_solver_core::bv_ops::sdiv(a0()?, a1()?).ok_or_else(width_mismatch)
+                }
+                Op::BvSrem => {
+                    need(2)?;
+                    tpt_solver_core::bv_ops::srem(a0()?, a1()?).ok_or_else(width_mismatch)
+                }
+                Op::BvSmod => {
+                    need(2)?;
+                    tpt_solver_core::bv_ops::smod(a0()?, a1()?).ok_or_else(width_mismatch)
                 }
                 Op::BvAnd => {
                     need(2)?;

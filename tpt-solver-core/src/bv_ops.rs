@@ -121,3 +121,68 @@ pub fn smul_overflows(x: BvTerm, y: BvTerm) -> Option<BvFormula> {
     let back = sign_extend(low, w)?;
     Some(BvFormula::Not(Box::new(equal(back, product)?)))
 }
+
+/// `x` negated when `flag` (a one-bit term) is set, and `x` otherwise. Uses
+/// `(x xor m) - m` with `m` all ones when `flag` is set and zero otherwise.
+fn cond_negate(x: BvTerm, flag: BvTerm) -> Option<BvTerm> {
+    let w = x.width();
+    let mask = if w == 1 {
+        flag
+    } else {
+        sign_extend(flag, w - 1)?
+    };
+    BvTerm::sub(BvTerm::xor(x, mask.clone())?, mask)
+}
+
+/// The absolute value of `x` in two's complement, wrapping at `MIN`.
+fn abs_value(x: BvTerm) -> Option<BvTerm> {
+    let flag = sign_bit(&x)?;
+    cond_negate(x, flag)
+}
+
+/// Signed division, rounding toward zero (SMT-LIB `bvsdiv`). Built from the
+/// unsigned quotient of the absolute values, so a zero divisor gives the
+/// SMT-LIB result: `1` for a negative dividend and all ones otherwise.
+pub fn sdiv(lhs: BvTerm, rhs: BvTerm) -> Option<BvTerm> {
+    if lhs.width() != rhs.width() {
+        return None;
+    }
+    let negative = BvTerm::xor(sign_bit(&lhs)?, sign_bit(&rhs)?)?;
+    let quotient = BvTerm::udiv(abs_value(lhs)?, abs_value(rhs)?)?;
+    cond_negate(quotient, negative)
+}
+
+/// Signed remainder, with the sign of the dividend (SMT-LIB `bvsrem`).
+pub fn srem(lhs: BvTerm, rhs: BvTerm) -> Option<BvTerm> {
+    if lhs.width() != rhs.width() {
+        return None;
+    }
+    let negative = sign_bit(&lhs)?;
+    let remainder = BvTerm::urem(abs_value(lhs)?, abs_value(rhs)?)?;
+    cond_negate(remainder, negative)
+}
+
+/// Signed modulus, with the sign of the divisor (SMT-LIB `bvsmod`).
+///
+/// Let `u = |lhs| urem |rhs|`. The result is `u` with the sign of `lhs`
+/// applied, then `rhs` added when the two operands have different signs,
+/// unless `u` is zero (which gives zero).
+pub fn smod(lhs: BvTerm, rhs: BvTerm) -> Option<BvTerm> {
+    let w = lhs.width();
+    if rhs.width() != w {
+        return None;
+    }
+    let (sign_s, sign_t) = (sign_bit(&lhs)?, sign_bit(&rhs)?);
+    let u = BvTerm::urem(abs_value(lhs)?, abs_value(rhs.clone())?)?;
+    let base = cond_negate(u.clone(), sign_s.clone())?;
+    // `u | -u` has its top bit set exactly when `u` is nonzero.
+    let nonzero = sign_bit(&BvTerm::or(u.clone(), BvTerm::neg(u)?)?)?;
+    let differ = BvTerm::xor(sign_s, sign_t)?;
+    let gate = BvTerm::and(differ, nonzero)?;
+    let gate_mask = if w == 1 {
+        gate
+    } else {
+        sign_extend(gate, w - 1)?
+    };
+    BvTerm::add(base, BvTerm::and(rhs, gate_mask)?)
+}
