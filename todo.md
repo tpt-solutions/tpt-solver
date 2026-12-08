@@ -72,7 +72,7 @@ Solutions.
 - [x] Three-way checker outcome type: Accept / Reject / Inconclusive
 - [x] Kani harnesses on fuel, literal-packing, and trail/arena backtracking code
       (`tpt-solver-core/src/kani_harnesses.rs`, `#[kani::proof]`, run via
-      `cargo kani -p tpt-solver-core`; a `kani` job runs weekly in `.github/workflows/nightly.yml`)
+      `cargo kani -p tpt-solver-core`; a `kani` job runs weekly in `.github/workflows/weekly.yml`)
 - [x] `tpt-telos`-targeted invariants implemented as `proptest` property tests
       (`tpt-solver-core/src/invariants.rs`): fuel accounting, arena/trail offset
       math, literal packing — the bounded linear-arithmetic properties §5.2 lists.
@@ -399,7 +399,7 @@ Plan: `C:\Users\Phillip\.claude\plans\review-project-fix-any-vivid-quokka.md`.
       and `check`. 10 pytest tests pass locally. A tagged PyPI publish job is in
       `python.yml`. It needs PyPI trusted publishing configured.
 - [~] Benchmark harness: tpt-benchmark benches (`tpt-solver/benches/solve.rs`, pinned
-      to git rev `4299fec`), `bench/` corpus runner, nightly job and llvm-cov job.
+      to git rev `4299fec`), `bench/` corpus runner, scheduled job and llvm-cov job.
       Migrated from criterion, which needed rustc 1.86 and broke the 1.85 MSRV.
       `run.py --oracle CMD` compares against any SAT-competition solver,
       and was tested with a stub oracle that agreed on all 12 instances. No real
@@ -429,8 +429,11 @@ Plan: `C:\Users\Phillip\.claude\plans\review-project-fix-any-vivid-quokka.md`.
 - [x] `BvAssertion::Slt`: signed less-than, as a flipped-sign-bit `ult` (`BvAssertion::slt`); eval in core and checker; parsed from `bvslt`
 - [x] SMT-LIB2 names `bvudiv`, `bvurem`, `bvslt` accepted by the parser, the e-graph classifier, and the Z3 serializer (`differential.rs`)
 - [x] `tpt-solver-core/tests/bv_division.rs`: every constant pair at widths 1–4 against SMT-LIB, plus a variable-dividend model check
-- [~] Not yet: variable shifts (`bvshl`/`bvlshr` with a non-constant amount), rotates, signed division in the core (the invariant backend builds it from `Udiv`), overflow predicates
-- [ ] Commit, then bump the git pin in tpt-invariant's `tpt-invariant-core/Cargo.toml` to the new revision
+- [x] Variable shifts (`bvshl`/`bvlshr` with a non-constant amount, barrel shifter in `bv.rs`), rotates, zero/sign extension, and unsigned/signed add/sub/mul overflow predicates in `tpt-solver-core/src/bv_ops.rs`
+- [x] Signed division in the core: `bv_ops::sdiv`, `srem`, `smod` (SMT-LIB `bvsdiv`/`bvsrem`/`bvsmod`), built from `udiv`/`urem` on absolute values. Checked on every constant pair at widths 1–4 (`tpt-solver-core/tests/bv_signed_div.rs`), and end-to-end through the SMT-LIB parser (`tpt-solver/tests/bv_signed_script.rs`, including the zero-divisor cases)
+- [~] Not yet wired into the SMT-LIB parser: rotates (`rotate_left`/`rotate_right`), `sign_extend`/`zero_extend`, and the overflow predicates. They exist in the core only, so `.smt2` input still cannot name them.
+- [x] Commit: `022ddec` (Phase 8 and the BV/incremental work) and `3a60c11` (signed division), both on master, not pushed.
+- [ ] Bump the git pin in tpt-invariant's `tpt-invariant-core/Cargo.toml` to a revision that is on GitHub. Blocked: `022ddec` and `3a60c11` exist only locally, and a pin to them would not build for anyone else. Needs a push first.
 - Known: `differential::differential_array_vs_z3_when_available` fails on a clean HEAD too (QF_ALIA case 5 disagrees with Z3). Not caused by this phase
 
 ## Phase 9 — Soundness hardening and array decidability (2026-11-30)
@@ -447,7 +450,7 @@ the Z3 differential caught and the existing checks did not.
       UNSAT claim that a witness contradicts. It catches the old bug on case 8 with
       the pre-fix engine.
 - [x] Ran `ax_unsat_witness_long` (ignored, 20 000 cases) in release mode: passed,
-      391 s. Wired into a `soundness-sweeps` job in `.github/workflows/nightly.yml`
+      391 s. Wired into a `soundness-sweeps` job in `.github/workflows/weekly.yml`
       (the file is the weekly schedule), with z3 installed.
 - [x] Brute-force witness oracle for QF_BV: `bv_unsat_claims_have_no_small_witness`
       (widths 1–4, up to three variables) and the ignored 20 000-case
@@ -468,7 +471,7 @@ the Z3 differential caught and the existing checks did not.
 - [x] Brute-force oracle for QF_LRA is not meaningful on rationals. Rely on Farkas
       checking plus the model check, and add a Z3 differential with more seeds.
       Done: `differential_lra_vs_z3_long` (ignored; 5 seeds x 1000 cases) runs in the
-      nightly `soundness-sweeps` job.
+      scheduled `soundness-sweeps` job.
 
 ### 9b — Re-audit of the checker rules
 - [x] `tpt-solver-check/src/lra.rs` `check_farkas`: sign of multipliers, coefficient
@@ -506,7 +509,10 @@ the Z3 differential caught and the existing checks did not.
       is by design, since an incomplete model construction is "could not decide".
       The signal for it is the Z3 ratchet (11 of 40 undecided), not a raw-model check.
 - [ ] Line-by-line audit of the BV blaster (`tpt-solver-core/src/bv.rs`) for widths
-      above 16. The Z3 differential now reaches 16, so this is a smaller gap.
+      above 16. The Z3 differential now reaches 128 (`differential_bv_high_width_vs_z3_when_available`
+      at 17–64 in the normal suite; `bv_high_width_vs_z3_long` at 17–128, ignored), so the
+      remaining gap is a read of the width-boundary code (the `1u128 << w` and 128-bit mask
+      paths), not coverage. Still a manual review; not done in this pass.
 - [x] Change the Phase 5 audit note to say it predates the QF_AX fix.
 
 ### 9c — Array decidability (design first, no code yet)
