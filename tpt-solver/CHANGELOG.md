@@ -24,6 +24,18 @@ the parts that are specific to this crate.
 - **Shifts by a variable amount** in SMT-LIB2: `bvshl` and `bvlshr` accept a non-constant amount.
 - **Long Z3 differentials**, ignored by default and run by the scheduled job: QF_LRA over five
   seeds, and QF_BV at widths 17 to 128.
+- **Rotates and extensions** in SMT-LIB2: `((_ rotate_left i) t)`, `rotate_right`, `zero_extend`
+  and `sign_extend`.
+- **Signed BV division** in SMT-LIB2: `bvsdiv`, `bvsrem` and `bvsmod`.
+- **Parse error columns** for SMT-LIB2: the column of the failing command's opening parenthesis,
+  counted in characters. DIMACS and MPS still report a line only.
+
+### Changed (breaking)
+
+- `Error::Parse` has a new `column` field, `0` when unknown. Code that destructures the variant
+  without `..` must add it. `parsers::Located` gained the same field.
+- Z3 queries in the differential tests have a 30 second limit. A timed-out query is skipped and
+  counted, and the test fails if more than a tenth of its cases time out.
 
 ### Changed
 

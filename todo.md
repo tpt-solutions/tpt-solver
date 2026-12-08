@@ -363,7 +363,9 @@ Plan: `C:\Users\Phillip\.claude\plans\review-project-fix-any-vivid-quokka.md`.
 - [x] `--output {human,json,competition}` with competition `s`/`v` lines and exit
       codes 10/20/0; `--model`, `--timeout`, `-v/-q`, `--stats`.
 - [~] Parse errors carry a line number for DIMACS, MPS and SMT-LIB2 (the line of the
-      failing command; structural errors report line 0). Column numbers are still open.
+      failing command; structural errors report line 0). SMT-LIB2 errors also carry a
+      character column, the opening parenthesis of the failing command (`87b4283`). DIMACS
+      and MPS columns are still open: their errors do not track token positions yet.
 - [x] Subcommands: `check <problem> <proof>`, `bench` (CSV), `completions <shell>`,
       `man` (clap_mangen).
 - [x] Library: `prelude`, `solve_str`/`solve_file` returning `Result<Report, Error>`
