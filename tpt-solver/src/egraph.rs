@@ -24,6 +24,7 @@
 //! a hand-rolled engine is smaller, auditable, and sufficient.
 
 use crate::parsers::smtlib2::{Op, SmtError, Term};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 type Id = usize;
@@ -75,6 +76,17 @@ impl BoolLang {
 /// preprocessing, not the trusted kernel, but it still must never run unbounded.
 const NODE_LIMIT: usize = 10_000;
 const ITER_LIMIT: usize = 20;
+/// Pattern-matching budget per saturation iteration, in enode visits.
+///
+/// `NODE_LIMIT` bounds how many enodes are *created*, but not how much matching is
+/// done: `match_child` and `match_two` enumerate every substitution a child class
+/// admits, and the associativity and commutativity rules put many equivalent enodes
+/// in one class, so the match count grows far faster than the graph. On a ~700-byte
+/// script this took seconds per lowering while creating only ~1,300 enodes. When the
+/// budget runs out, matching yields nothing further and saturation stops growing the
+/// graph; every rewrite already applied is still a valid equality, so the result is
+/// merely less simplified.
+const MATCH_FUEL: usize = 20_000;
 
 // ----------------------------------------------------------------------------
 // Minimal union-find
@@ -123,6 +135,8 @@ struct EGraph {
     nodes: HashMap<Id, Vec<BoolLang>>,
     /// Hash-consing: a canonical enode maps to the class id that owns it.
     memo: HashMap<BoolLang, Id>,
+    /// Enode visits left in the current iteration's matching budget; see [`MATCH_FUEL`].
+    match_fuel: Cell<usize>,
 }
 
 impl EGraph {
@@ -131,6 +145,7 @@ impl EGraph {
             uf: UnionFind::new(),
             nodes: HashMap::new(),
             memo: HashMap::new(),
+            match_fuel: Cell::new(MATCH_FUEL),
         }
     }
 
@@ -234,6 +249,13 @@ impl EGraph {
         let mut out = Vec::new();
         if let Some(ns) = self.nodes.get(&class_id) {
             for enode in ns {
+                // Nested `match_child`/`match_two` calls charge the same budget, so
+                // this bounds the total matching work, not just the output size.
+                let fuel = self.match_fuel.get();
+                if fuel == 0 {
+                    break;
+                }
+                self.match_fuel.set(fuel - 1);
                 let mut subst = Subst::new();
                 if self.match_enode(pat, enode, class_id, &mut subst) {
                     out.push(subst);
@@ -777,6 +799,7 @@ pub(crate) fn simplify_boolean(term: &Term) -> Result<Term, SmtError> {
     let rules = rules()?;
     let mut count = eg.size();
     for _ in 0..ITER_LIMIT {
+        eg.match_fuel.set(MATCH_FUEL);
         let mut applied = false;
         let roots = eg.reps();
         for rule in &rules {

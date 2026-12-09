@@ -50,6 +50,10 @@ the parts that are specific to this crate.
 - **Unsound store walk** in the QF_AX path.
 - **RUP checking of repeated and tautological literals.**
 - **Acceptance of UNSAT formulas that contain an empty clause.**
+- **Slow SMT-LIB2 lowering on small Boolean formulas.** Equality saturation bounded the nodes it
+  created but not the matching work, so a ~700-byte script took about 15 seconds to lower to CNF
+  in a debug build (found by the `smtlib2` fuzzer as a timeout). Matching now has a per-iteration
+  budget; saturation stops early and the result is less simplified, never wrong.
 
 ## [0.1.0] — 2026-08-31
 
