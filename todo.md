@@ -596,3 +596,40 @@ QF_AX problems return `unknown` after the fix. Design options:
       AX differential gives 11 undecided at both 200k and 2M fuel, so the undecided
       cases are stuck, not out of fuel. Raising fuel will not reduce them. The
       differential runs in about 6 s, so it is cheap to add cases.
+
+## Phase 8 — QF_LIA and lazy DPLL(T)
+
+Design note: [docs/internal/dpllt.md](docs/internal/dpllt.md). Not committed yet.
+
+- [x] Review the QF_LRA architecture and plan the DPLL(T) refactor (see the design note)
+- [x] Theory-solver trait: `assert_lit`, `propagate`, `check`, `trail_len`, `backtrack`,
+      with conflicts that carry Farkas certificates (`tpt-solver-core/src/theory.rs`)
+- [x] QF_LRA as a theory under DPLL(T), lazy: `tpt-solver-core/src/dpllt.rs`. Boolean
+      structure over linear atoms is decided, and the kernel checks each lemma
+      (`tpt-solver-check/src/dpllt.rs`). No theory propagation yet
+- [x] Integer variables and linear-constraint representation (`Int` symbols; GCD
+      tightening and integer negation in `theory.rs`)
+- [x] Branch and bound on top of Simplex (`dpllt::solve` adds split atoms)
+- [x] Cutting planes (Gomory). Chvátal–Gomory cuts from the tableau row of a fractional
+      coordinate, certified by their multipliers and re-derived by the kernel
+      (`theory.rs`, `gomory_cut`; `tpt-solver-check/src/dpllt.rs`, `check_gomory_lemma`).
+      Branch and bound remains the fallback. Unbounded problems can still end `unknown`
+- [~] Bounds propagation and GCD/divisibility tests. GCD tightening of each literal is
+      done. Bounds propagation is not
+- [x] `div` and `mod` by constants, with SMT-LIB Euclidean semantics
+      (`parsers/smtlib2.rs`, `linear`)
+- [x] Theory conflict explanations: the minimal infeasible subset, with its Farkas
+      certificate (`theory.rs`, `minimal_infeasible`)
+- [x] Model extraction for integers. Models are checked for integrality by the kernel
+- [x] Tests: `tpt-solver/tests/lia.rs` covers the rounding gap, parity, `i32` bounds,
+      `div`/`mod` with negative divisors, `usize` bounds, and Int/Real mixing. A 400-case brute-force
+      differential runs with no external tools, and a Z3 differential runs when `z3`
+      is on `PATH`
+- [x] Differential test against Z3 offline (`lia_agrees_with_z3...`)
+- [x] Fourier–Motzkin fix: dominated rows are pruned, so the fuel no longer runs out
+      on small systems (`lra.rs`, `prune_dominated`)
+- [x] BV simplification before bit-blasting: constant folding and identities, applied in
+      `blast_bv` and `blast_formulas` (`bv_simplify.rs`). Tested by value preservation
+      on every input at widths 1–3, and by a measured reduction in clause count
+- [ ] Tag a release with LIA and BV. Not done: tagging needs a commit, and the push
+      needs your go-ahead

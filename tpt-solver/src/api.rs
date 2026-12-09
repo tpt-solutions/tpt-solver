@@ -27,11 +27,12 @@ use std::time::{Duration, Instant};
 
 use crate::parsers::dimacs::parse_dimacs_located;
 use crate::parsers::mps::parse_mps_located;
-use crate::parsers::smtlib2::{parse_script_located, SmtError};
+use crate::parsers::smtlib2::{parse_script_located, ArithProblem, SmtError};
 use crate::parsers::Located;
 use crate::policy::solve_cnf_certified;
 use crate::reference::{
-    solve_and_check_arrays, solve_and_check_bv_certified, solve_and_check_lra_with_cert, Problem,
+    solve_and_check_arrays, solve_and_check_bv_certified, solve_and_check_dpllt,
+    solve_and_check_lra_with_cert, Problem,
 };
 use tpt_solver_check::lra::check_farkas;
 use tpt_solver_check::lrat::{check_proof, LratProof, LratStep};
@@ -132,6 +133,9 @@ pub enum Theory {
     Bv,
     /// Ground arrays (QF_AX positive equalities).
     Array,
+    /// Linear integer arithmetic (QF_LIA): lazy DPLL(T) with branch and bound. Its
+    /// lemmas and models are checked by the kernel.
+    Lia,
 }
 
 impl fmt::Display for Theory {
@@ -141,6 +145,7 @@ impl fmt::Display for Theory {
             Theory::Lra => "LRA",
             Theory::Bv => "BV",
             Theory::Array => "AX",
+            Theory::Lia => "LIA",
         })
     }
 }
@@ -472,6 +477,16 @@ fn solve_smtlib2(input: &str, opts: &Options, start: Clock) -> Result<Report, Er
         Err(e) => return Err(smt_error(e)),
     }
 
+    // Integer symbols, or Boolean structure over linear atoms: lazy DPLL(T). A script
+    // that is not arithmetic falls through to the other lowerings.
+    match script.to_dpllt() {
+        Ok(arith) if !arith.problem.atoms.is_empty() || arith.problem.int_mode => {
+            return Ok(solve_dpllt(arith, opts, start));
+        }
+        Ok(_) | Err(SmtError::Unsupported(_)) => {}
+        Err(e) => return Err(smt_error(e)),
+    }
+
     match script.to_bv() {
         Ok(prob) => {
             let c = solve_and_check_bv_certified(prob.var_count, &prob.assertions, opts.fuel);
@@ -620,6 +635,57 @@ fn deletion_core(problem: &Problem, fuel: u64) -> Vec<usize> {
         }
     }
     keep
+}
+
+/// Renders a value exactly: an integer, or a reduced fraction.
+fn render_value(v: Rational) -> String {
+    if v.den() == 1 {
+        v.num().to_string()
+    } else {
+        format!("{}/{}", v.num(), v.den())
+    }
+}
+
+/// Answers a DPLL(T) problem through the checked pipeline. The proof and the core are
+/// not exported for this theory yet. The kernel checks the lemmas and the models
+/// itself.
+fn solve_dpllt(arith: ArithProblem, opts: &Options, start: Clock) -> Report {
+    let check = solve_and_check_dpllt(&arith.problem, opts.fuel);
+    let n = arith.problem.n_theory_vars;
+    let int_mode = arith.problem.int_mode;
+    let model = match (check.claim, &check.values) {
+        (SolveResult::Sat, Some(values)) => tpt_solver_core::dpllt::project(values, n, int_mode)
+            .map(|xs| {
+                Model::Named(
+                    arith
+                        .vars
+                        .iter()
+                        .zip(xs.iter())
+                        .filter(|(name, _)| !name.starts_with('!'))
+                        .map(|(name, v)| (name.clone(), render_value(*v)))
+                        .collect(),
+                )
+            }),
+        _ => None,
+    };
+    Report {
+        theory: if arith.problem.int_mode {
+            Theory::Lia
+        } else {
+            Theory::Lra
+        },
+        claim: check.claim,
+        verdict: check.verdict,
+        model,
+        proof: None,
+        core: None,
+        stats: Stats {
+            variables: arith.vars.len(),
+            constraints: arith.problem.atoms.len(),
+            elapsed: start.elapsed(),
+            workers: 1,
+        },
+    }
 }
 
 fn solve_lra(

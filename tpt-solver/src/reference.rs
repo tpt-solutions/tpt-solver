@@ -10,13 +10,16 @@
 //! Every answer it produces is still validated by [`tpt_solver_check`]; nothing here
 //! is trusted blindly.
 
+use tpt_solver_check::dpllt::{check_dpllt_sat, check_gomory_lemma, check_theory_lemma};
 use tpt_solver_check::lra::check_farkas;
 use tpt_solver_check::lrat::{check_proof, LratProof, LratStep};
 use tpt_solver_check::outcome::Outcome;
 use tpt_solver_check::sat::{check_model, Cnf, Model};
+use tpt_solver_core::dpllt::{self, DptOutcome, DptProblem, LemmaCert};
 use tpt_solver_core::engine::SolveResult;
 use tpt_solver_core::ir::{Lit, VarId};
 use tpt_solver_core::lra::{fourier_motzkin_with_fuel, FarkasCertificate, FmResult, LinConstraint};
+use tpt_solver_core::rational::Rational;
 use tpt_solver_core::sat::SatAnswer;
 
 /// A formula in simple (non-branded) CNF: each literal is `var` (positive) or `-var`
@@ -381,6 +384,100 @@ pub fn solve_and_check_lra_with_cert(
             (claim, verdict, None)
         }
         None => (SolveResult::Unknown, Outcome::Inconclusive, None),
+    }
+}
+
+/// The checked result of the lazy DPLL(T) loop.
+#[derive(Clone, Debug)]
+pub struct DptCheck {
+    /// The engine's claim.
+    pub claim: SolveResult,
+    /// The kernel's verdict on the claim and its witness.
+    pub verdict: Outcome,
+    /// On SAT: the Boolean values, indexed by variable minus one.
+    pub bools: Option<Vec<bool>>,
+    /// On SAT: the theory values, one per theory variable. In integer mode these are the
+    /// split coordinates, and `dpllt::project` maps them back to the variables.
+    pub values: Option<Vec<Rational>>,
+    /// On UNSAT: the number of theory lemmas the loop learnt.
+    pub lemmas: usize,
+}
+
+fn combine_verdicts(a: Outcome, b: Outcome) -> Outcome {
+    match (a, b) {
+        (Outcome::Reject, _) | (_, Outcome::Reject) => Outcome::Reject,
+        (Outcome::Inconclusive, _) | (_, Outcome::Inconclusive) => Outcome::Inconclusive,
+        _ => Outcome::Accept,
+    }
+}
+
+/// Solve a lazy DPLL(T) problem and validate through the trusted kernel.
+///
+/// * **SAT**: the kernel checks every clause, each atom's literal at the returned
+///   values, and integrality in integer mode ([`check_dpllt_sat`]).
+/// * **UNSAT**: the kernel checks each theory lemma against its Farkas certificate
+///   ([`check_theory_lemma`]). It then re-derives the refutation of the clauses plus
+///   the lemmas as an LRAT proof with [`solve_and_check_cdcl`].
+pub fn solve_and_check_dpllt(problem: &DptProblem, fuel: u64) -> DptCheck {
+    match dpllt::solve(problem, fuel) {
+        DptOutcome::Sat {
+            bools,
+            values,
+            atoms,
+        } => {
+            let verdict =
+                check_dpllt_sat(&atoms, problem.int_mode, &problem.clauses, &bools, &values);
+            DptCheck {
+                claim: SolveResult::Sat,
+                verdict,
+                bools: Some(bools),
+                values: Some(values),
+                lemmas: 0,
+            }
+        }
+        DptOutcome::Unsat {
+            lemmas,
+            var_count,
+            atoms,
+            extra_clauses,
+        } => {
+            let mut verdict = Outcome::Accept;
+            for lemma in &lemmas {
+                let v = match &lemma.cert {
+                    LemmaCert::Farkas(cert) => {
+                        check_theory_lemma(&atoms, problem.int_mode, &lemma.clause, cert)
+                    }
+                    LemmaCert::Gomory(cert) => {
+                        check_gomory_lemma(&atoms, problem.int_mode, &lemma.clause, cert)
+                    }
+                };
+                verdict = combine_verdicts(verdict, v);
+            }
+            let mut clauses = problem.clauses.clone();
+            clauses.extend(extra_clauses);
+            clauses.extend(lemmas.iter().map(|l| l.clause.clone()));
+            let all = Problem { var_count, clauses };
+            let (claim, lrat) = solve_and_check_cdcl(&all, fuel);
+            let refutation = if claim == SolveResult::Unsat {
+                lrat
+            } else {
+                Outcome::Inconclusive
+            };
+            DptCheck {
+                claim: SolveResult::Unsat,
+                verdict: combine_verdicts(verdict, refutation),
+                bools: None,
+                values: None,
+                lemmas: lemmas.len(),
+            }
+        }
+        DptOutcome::Unknown => DptCheck {
+            claim: SolveResult::Unknown,
+            verdict: Outcome::Inconclusive,
+            bools: None,
+            values: None,
+            lemmas: 0,
+        },
     }
 }
 

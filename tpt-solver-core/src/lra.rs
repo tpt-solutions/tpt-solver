@@ -169,6 +169,7 @@ pub fn fourier_motzkin_with_fuel(input: &[LinConstraint], fuel: u64) -> Option<F
                 });
             }
         }
+        prune_dominated(&mut next);
         cons = next;
     }
 
@@ -189,13 +190,55 @@ pub fn fourier_motzkin_with_fuel(input: &[LinConstraint], fuel: u64) -> Option<F
     Some(FmResult::Sat)
 }
 
-/// A Simplex tableau for QF_LRA feasibility (all variables treated as non-negative
-/// via the `x = x⁺ − x⁻` difference trick) with a two-phase start.
+/// Drops every row that another row with the same coefficients dominates.
+///
+/// Among rows with equal coefficients, the one with the smaller right-hand side
+/// is tighter, and a strict row is tighter than a non-strict one at the same bound.
+/// A dropped row only loses its multiplier, which becomes zero, so any Farkas
+/// certificate built from the kept rows is still valid. Without this step the rows
+/// grow doubly exponentially with each eliminated variable, and the fuel runs out
+/// on systems with a few variables.
+fn prune_dominated(rows: &mut Vec<Internal>) {
+    fn dominates(a: &Internal, b: &Internal) -> bool {
+        match a.rhs.cmp(b.rhs) {
+            core::cmp::Ordering::Less => true,
+            core::cmp::Ordering::Equal => a.strict || !b.strict,
+            core::cmp::Ordering::Greater => false,
+        }
+    }
+    let n = rows.len();
+    let mut keep = vec![true; n];
+    for i in 0..n {
+        for j in 0..n {
+            if i == j || !keep[j] || rows[i].coeffs != rows[j].coeffs {
+                continue;
+            }
+            // Drop i when j is at least as tight. For identical rows, drop the later one.
+            if dominates(&rows[j], &rows[i]) && (!dominates(&rows[i], &rows[j]) || j < i) {
+                keep[i] = false;
+                break;
+            }
+        }
+    }
+    let mut idx = 0;
+    rows.retain(|_| {
+        let k = keep[idx];
+        idx += 1;
+        k
+    });
+}
+
+/// A Simplex tableau for QF_LRA feasibility, with a two-phase start.
+///
+/// Two layouts share this code. In the *split* layout (used by [`lra_model`]) each
+/// variable `x` becomes `x⁺ − x⁻` with both halves non-negative, so every variable is
+/// free. In the *nonnegative* layout (used by [`nonneg_vertex`]) the columns are the
+/// variables themselves, so the search is over non-negative points only.
 ///
 /// The prover's job here is narrow: *given* that Fourier–Motzkin already decided the
 /// system is feasible, find one concrete satisfying assignment. That assignment is
-/// never trusted — `tpt_solver_check::lra::check_lra_model` re-substitutes it into
-/// the original constraints and rejects any that don't actually hold. So an imperfect
+/// never trusted — `tpt_solver_check::lra::check_lra_model` re-substitutes it into the
+/// original constraints and rejects any that don't actually hold. So an imperfect
 /// Simplex only ever degrades a SAT answer to `Inconclusive`, never to a wrong
 /// `Accept`.
 struct Tableau {
@@ -203,36 +246,47 @@ struct Tableau {
     rows: Vec<Vec<Rational>>,
     /// `basis[i]` is the column index basic in row `i`.
     basis: Vec<usize>,
-    /// Column index of each original variable's `+`/`−` halves, the slacks, and the
-    /// artificials, packed into one contiguous range.
+    /// `negated[i]` is true when row `i` was multiplied by −1 to make its RHS
+    /// non-negative. Its artificial column is the one basic at the start.
+    negated: Vec<bool>,
+    /// Number of original variables.
     n_vars: usize,
     n_constraints: usize,
+    /// Number of structural columns: `2 · n_vars` when split, `n_vars` otherwise.
     n_struct: usize,
+    /// Whether the structural columns are the `x⁺`/`x⁻` halves.
+    split: bool,
     art_start: usize,
     ncols: usize,
 }
 
 impl Tableau {
+    /// The split layout over the variables of `constraints`.
     fn build(constraints: &[LinConstraint]) -> Option<Tableau> {
-        if constraints.is_empty() {
-            return None;
-        }
-        let n = constraints[0].coeffs.len();
+        let n = constraints.first()?.coeffs.len();
+        Tableau::build_with(constraints, n, true)
+    }
+
+    /// The tableau for `constraints` over `n` variables, in the given layout.
+    fn build_with(constraints: &[LinConstraint], n: usize, split: bool) -> Option<Tableau> {
         let m = constraints.len();
-        let n_struct = 2 * n;
+        let n_struct = if split { 2 * n } else { n };
         let art_start = n_struct + m;
-        let ncols = n_struct + m + m; // x⁺, x⁻, slack, artificial(per row)
+        let ncols = n_struct + m + m; // structural, slack, artificial (per row)
 
         let mut rows: Vec<Vec<Rational>> = Vec::with_capacity(m);
         let mut basis: Vec<usize> = Vec::with_capacity(m);
+        let mut negated: Vec<bool> = Vec::with_capacity(m);
         for (i, c) in constraints.iter().enumerate() {
-            let mut row = vec![Rational::zero(); ncols + 1];
             if c.coeffs.len() != n {
                 return None;
             }
+            let mut row = vec![Rational::zero(); ncols + 1];
             for (j, coeff) in c.coeffs.iter().enumerate() {
                 row[j] = *coeff;
-                row[n + j] = coeff.neg();
+                if split {
+                    row[n + j] = coeff.neg();
+                }
             }
             row[n_struct + i] = Rational::from_i64(1);
             let mut rhs = c.rhs;
@@ -243,8 +297,10 @@ impl Tableau {
                 rhs = rhs.neg();
                 row[art_start + i] = Rational::from_i64(1);
                 basis.push(art_start + i);
+                negated.push(true);
             } else {
                 basis.push(n_struct + i);
+                negated.push(false);
             }
             row[ncols] = rhs;
             rows.push(row);
@@ -253,9 +309,11 @@ impl Tableau {
         Some(Tableau {
             rows,
             basis,
+            negated,
             n_vars: n,
             n_constraints: m,
             n_struct,
+            split,
             art_start,
             ncols,
         })
@@ -276,14 +334,13 @@ impl Tableau {
         Some(obj)
     }
 
-    /// Run two-phase Simplex. Returns `Some(Some(model))` on feasibility (model is the
-    /// value of each original variable), `Some(None)` if infeasible, and `None` on
-    /// exact-arithmetic overflow / resource exhaustion (treated as "could not decide").
+    /// Phase 1: drives the sum of artificials to zero. `Some(true)` when feasible,
+    /// `Some(false)` when infeasible, and `None` when undecided (exact-arithmetic
+    /// overflow or the iteration budget ran out).
     #[allow(clippy::needless_range_loop)]
-    fn solve(&mut self, max_iter: u64) -> Option<Option<Vec<Rational>>> {
+    fn phase1(&mut self, max_iter: u64) -> Option<bool> {
         let mut obj = self.phase1_objective()?;
         let mut iter = 0u64;
-        // Phase 1: drive the sum of artificials to zero.
         loop {
             if iter >= max_iter {
                 return None;
@@ -299,8 +356,7 @@ impl Tableau {
             // Artificials have cost 1, so their real reduced cost is `1 - obj[c]`, not
             // `obj[c]` — treating them the same way would let a nonbasic artificial
             // with `0 < obj[c] <= 1` look "improving" and re-enter the basis, which
-            // only reintroduces infeasibility it already left. Once an original
-            // constraint's artificial has been driven out, it should never come back.
+            // only reintroduces infeasibility it already left.
             let mut entering: Option<usize> = None;
             let mut best = Rational::zero();
             for c in 0..self.art_start {
@@ -329,7 +385,7 @@ impl Tableau {
                     let unbounded = (0..self.art_start)
                         .any(|c| !self.basis.contains(&c) && obj[c].is_positive());
                     if unbounded {
-                        return Some(None);
+                        return Some(false);
                     }
                     break;
                 }
@@ -339,10 +395,7 @@ impl Tableau {
             let mut best_ratio: Option<Rational> = None;
             for p in 0..self.n_constraints {
                 let piv = self.rows[p][q];
-                if piv.is_negative() {
-                    continue;
-                }
-                if piv.is_zero() {
+                if piv.is_negative() || piv.is_zero() {
                     continue;
                 }
                 let ratio = self.rows[p][self.ncols].checked_div(piv)?;
@@ -361,31 +414,77 @@ impl Tableau {
             }
             let p = match leaving {
                 Some(p) => p,
-                None => return Some(None), // unbounded below => infeasible
+                None => return Some(false), // unbounded below => infeasible
             };
             self.pivot(p, q, &mut obj)?;
         }
 
         // Feasibility: sum of artificials must be exactly zero.
-        if !obj[self.ncols].is_zero() {
+        Some(obj[self.ncols].is_zero())
+    }
+
+    /// Two-phase Simplex. Returns `Some(Some(model))` on feasibility, `Some(None)` if
+    /// infeasible, and `None` on exact-arithmetic overflow or resource exhaustion.
+    fn solve(&mut self, max_iter: u64) -> Option<Option<Vec<Rational>>> {
+        if !self.phase1(max_iter)? {
             return Some(None);
         }
+        Some(Some(self.model()?))
+    }
 
-        // Read off a feasible assignment: basic vars take their row RHS, non-basic
-        // structural vars are zero (their lower bound).
+    /// The current basic solution: basic structural columns take their row RHS, the
+    /// nonbasic ones are zero (their lower bound).
+    fn point(&self) -> Vec<Rational> {
         let mut values = vec![Rational::zero(); self.n_struct];
         for (i, &b) in self.basis.iter().enumerate() {
             if b < self.n_struct {
                 values[b] = self.rows[i][self.ncols];
             }
         }
+        values
+    }
+
+    /// The original variables' values from the current basic solution.
+    fn model(&self) -> Option<Vec<Rational>> {
+        let values = self.point();
+        if !self.split {
+            return Some(values);
+        }
         let mut model = Vec::with_capacity(self.n_vars);
         for j in 0..self.n_vars {
-            let pos = values[j];
-            let neg = values[self.n_vars + j];
-            model.push(pos.add(neg.neg())?);
+            model.push(values[j].add(values[self.n_vars + j].neg())?);
         }
-        Some(Some(model))
+        Some(model)
+    }
+
+    /// The Gomory multipliers of the first basic structural column whose value is
+    /// fractional, or `None` when every such value is integral.
+    ///
+    /// The multipliers `mu` satisfy: over the original constraints, `Σ_i mu[i]·(row i)`
+    /// has exactly the tableau row's coefficients on the structural and slack columns,
+    /// and its right-hand side is the basic value. Row `i` was built as the constraint
+    /// `A_i·x + s_i = b_i`, times `−1` when negated. The column that started as the
+    /// identity in row `i` is the slack when not negated and the artificial when
+    /// negated, so its entry in the final tableau is `B⁻¹e_i`, the `i`-th multiplier.
+    /// Only meaningful for the nonnegative layout.
+    fn gomory_row(&self) -> Option<Vec<Rational>> {
+        let r = self
+            .basis
+            .iter()
+            .enumerate()
+            .find(|&(i, &b)| b < self.n_struct && self.rows[i][self.ncols].den() != 1)
+            .map(|(i, _)| i)?;
+        let mut mu = Vec::with_capacity(self.n_constraints);
+        for i in 0..self.n_constraints {
+            let col = if self.negated[i] {
+                self.art_start + i
+            } else {
+                self.n_struct + i
+            };
+            let entry = self.rows[r][col];
+            mu.push(if self.negated[i] { entry.neg() } else { entry });
+        }
+        Some(mu)
     }
 
     /// Pivot row `p` so that column `q` becomes basic, updating `obj` as a normal row.
@@ -424,6 +523,43 @@ impl Tableau {
         self.basis[p] = q;
         Some(())
     }
+}
+
+/// A vertex of the non-negative feasible region of a system, with the Gomory multipliers
+/// of one fractional coordinate when there is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Vertex {
+    /// The coordinates of the vertex, one per variable. All are non-negative.
+    pub values: Vec<Rational>,
+    /// `Some(mu)` when a coordinate is fractional: the Gomory multipliers, one per
+    /// constraint, as described on `Tableau::gomory_row`.
+    pub gomory: Option<Vec<Rational>>,
+}
+
+/// Finds a vertex of `{ x ∈ Q^n : x ≥ 0, constraints }` with the two-phase Simplex.
+///
+/// Returns `Some(Some(vertex))` if the region is non-empty, `Some(None)` if it is empty,
+/// and `None` when undecided. Strict constraints are not supported and give `None`.
+pub fn nonneg_vertex(constraints: &[LinConstraint], n: usize) -> Option<Option<Vertex>> {
+    if constraints.iter().any(|c| c.strict) {
+        return None;
+    }
+    if constraints.is_empty() {
+        return Some(Some(Vertex {
+            values: vec![Rational::zero(); n],
+            gomory: None,
+        }));
+    }
+    let mut tab = Tableau::build_with(constraints, n, false)?;
+    // The same decision budget as `solve_nonstrict`.
+    let max_iter = (tab.ncols as u64 + 1) * (tab.n_constraints as u64 + 1) * 100;
+    if !tab.phase1(max_iter)? {
+        return Some(None);
+    }
+    Some(Some(Vertex {
+        values: tab.point(),
+        gomory: tab.gomory_row(),
+    }))
 }
 
 /// Find one satisfying assignment for a feasible QF_LRA system (given in `<=` form).

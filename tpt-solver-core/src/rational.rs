@@ -148,6 +148,12 @@ impl Rational {
         self.den
     }
 
+    /// The greatest integer not above the value. `None` if the result does not fit,
+    /// which cannot happen for a canonical value in range.
+    pub fn floor(self) -> Option<Rational> {
+        Rational::new(self.num.div_euclid(self.den), 1)
+    }
+
     /// Parse `n` or `n/d` in the same form [`Display`](fmt::Display) prints.
     /// Returns `None` on malformed text, a zero denominator, or overflow.
     pub fn parse(text: &str) -> Option<Rational> {

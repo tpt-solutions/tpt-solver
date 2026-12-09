@@ -27,7 +27,9 @@ extern crate alloc;
 pub mod array;
 pub mod bv;
 pub mod bv_ops;
+pub mod bv_simplify;
 pub mod cancel;
+pub mod dpllt;
 pub mod engine;
 pub mod fuel;
 pub mod ir;
@@ -37,6 +39,7 @@ pub mod lra;
 pub mod memory;
 pub mod rational;
 pub mod sat;
+pub mod theory;
 
 #[cfg(test)]
 mod invariants;

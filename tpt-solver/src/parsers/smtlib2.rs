@@ -18,7 +18,11 @@
 //!   Strict `<`/`>` are exact: they become strict [`LinConstraint`]s, not their
 //!   non-strict counterparts.
 //! * Arithmetic `+ - * /` where `*`/`/` take a constant numeric operand, so the term
-//!   stays *linear* (QF_LRA). Integer-sorted variables are handled as reals.
+//!   stays *linear* (QF_LRA). `Int` symbols and `div`/`mod` by constants are lowered by
+//!   [`Script::to_dpllt`] instead, which gives integer semantics. [`Script::to_lra`]
+//!   rejects `Int` symbols rather than treating them as reals.
+//! * Boolean structure over linear atoms (QF_LRA with disjunctions, and QF_LIA) is
+//!   lowered by [`Script::to_dpllt`] to a lazy DPLL(T) problem.
 //! * Bit vectors (`QF_BV`): `(_ BitVec n)` sorts with `n <= 128`, literals
 //!   `#x..`/`#b..`, operators `bvnot bvneg bvand bvor bvxor bvadd bvsub bvmul bvshl
 //!   bvlshr bvult concat ((_ extract i j) t)`. Shifts accept a constant or a
@@ -43,12 +47,13 @@
 
 use crate::parsers::Located;
 use crate::reference::Problem;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use tpt_solver_core::array::{ArrAssertion, ArrayExpr, ElemExpr};
 use tpt_solver_core::bv::{BvAssertion, BvFormula, BvTerm};
 use tpt_solver_core::bv_ops;
+use tpt_solver_core::dpllt::{DptProblem, TheoryAtom};
 use tpt_solver_core::lra::LinConstraint;
 use tpt_solver_core::rational::Rational;
 
@@ -245,6 +250,11 @@ pub(crate) enum Op {
     Sub,
     Mul,
     Div,
+    /// Integer division `div` by a constant (SMT-LIB Euclidean: `t = c*q + r`,
+    /// `0 <= r < |c|`). Lowered by `Script::to_dpllt` only.
+    IntDiv,
+    /// Integer remainder `mod` by a constant. Lowered by `Script::to_dpllt` only.
+    Mod,
     // Bit-vector operators (QF_BV subset; see `Script::to_bv`).
     BvNot,
     BvNeg,
@@ -331,6 +341,8 @@ fn op_from_str(s: &str) -> Option<Op> {
         "-" => Op::Sub,
         "*" => Op::Mul,
         "/" => Op::Div,
+        "div" => Op::IntDiv,
+        "mod" => Op::Mod,
         "bvnot" => Op::BvNot,
         "bvneg" => Op::BvNeg,
         "bvand" => Op::BvAnd,
@@ -683,6 +695,13 @@ impl Script {
     /// conjunction of linear comparisons (e.g. it contains a disjunction or a
     /// non-linear term).
     pub fn to_lra(&self) -> Result<LraProblem, SmtError> {
+        if self.has_int() {
+            // Integer variables need branch and bound, which the LRA path does not
+            // do. Treating them as reals would give false answers.
+            return Err(SmtError::Unsupported(
+                "integer variables need the DPLL(T) lowering (`to_dpllt`)".into(),
+            ));
+        }
         let mut ctx = LraCtx::default();
         for d in &self.decls {
             if matches!(d.sort, Sort::Real | Sort::Int) {
@@ -704,6 +723,88 @@ impl Script {
         Ok(LraProblem {
             vars: ctx.vars,
             constraints,
+        })
+    }
+
+    /// Whether a symbol is declared `Int`.
+    #[must_use]
+    pub fn has_int(&self) -> bool {
+        self.decls.iter().any(|d| d.sort == Sort::Int)
+    }
+
+    /// Lower to a DPLL(T) problem: any Boolean structure over linear comparisons, with
+    /// `div`/`mod` by constants and, when a symbol is `Int`, integer semantics.
+    ///
+    /// Returns [`SmtError::Unsupported`] for mixed `Int` and `Real` symbols, for
+    /// non-integer constants in an integer problem, and for non-constant divisors.
+    pub fn to_dpllt(&self) -> Result<ArithProblem, SmtError> {
+        let int_mode = self.has_int();
+        if int_mode && self.decls.iter().any(|d| d.sort == Sort::Real) {
+            return Err(SmtError::Unsupported(
+                "Int and Real variables in one script are not supported".into(),
+            ));
+        }
+        let mut ctx = LraCtx {
+            allow_int_ops: true,
+            ..LraCtx::default()
+        };
+        let mut arith_syms = HashSet::new();
+        for d in &self.decls {
+            if matches!(d.sort, Sort::Real | Sort::Int) {
+                ctx.intern(&d.name);
+                arith_syms.insert(d.name.clone());
+            }
+        }
+        let combined = self.combined_asserts()?;
+        let mut enc = Encoder {
+            arith: Some(ArithState {
+                ctx,
+                atoms: Vec::new(),
+                arith_syms,
+            }),
+            ..Encoder::default()
+        };
+        for d in &self.decls {
+            if matches!(d.sort, Sort::Bool) {
+                enc.intern_bool(&d.name);
+            }
+        }
+        let root = enc.encode(&combined, true)?;
+        enc.add_clause(vec![root]);
+        // Side constraints of div/mod hold in every model, so each is a unit clause.
+        let side = enc
+            .arith
+            .as_mut()
+            .map(|s| core::mem::take(&mut s.ctx.side))
+            .unwrap_or_default();
+        for c in side {
+            let v = enc.arith_atom(c);
+            enc.add_clause(vec![v]);
+        }
+        let state = enc
+            .arith
+            .take()
+            .ok_or_else(|| SmtError::Unsupported("DPLL(T) state missing".into()))?;
+        let n = state.ctx.vars.len();
+        let mut atoms = Vec::with_capacity(state.atoms.len());
+        for (var, mut c) in state.atoms {
+            if int_mode && (c.rhs.den() != 1 || c.coeffs.iter().any(|x| x.den() != 1)) {
+                return Err(SmtError::Unsupported(
+                    "non-integer constant or coefficient in an integer problem".into(),
+                ));
+            }
+            c.coeffs.resize(n, Rational::zero());
+            atoms.push(TheoryAtom { var, constraint: c });
+        }
+        Ok(ArithProblem {
+            vars: state.ctx.vars,
+            problem: DptProblem {
+                var_count: enc.next_var,
+                clauses: enc.clauses,
+                atoms,
+                n_theory_vars: n,
+                int_mode,
+            },
         })
     }
 
@@ -856,6 +957,16 @@ impl Script {
     }
 }
 
+/// A DPLL(T) problem from SMT-LIB2, with the names of its theory variables.
+#[derive(Debug, Clone)]
+pub struct ArithProblem {
+    /// Theory variable names, in column order. Names beginning with `!` are auxiliary
+    /// variables from `div`/`mod` lowering, not user symbols.
+    pub vars: Vec<String>,
+    /// The problem for the lazy DPLL(T) loop.
+    pub problem: DptProblem,
+}
+
 /// A linear-arithmetic problem in `<=` form, ready for the core's FM/Simplex engine.
 #[derive(Debug, Clone)]
 pub struct LraProblem {
@@ -880,6 +991,13 @@ impl LraProblem {
 struct LraCtx {
     vars: Vec<String>,
     idx: HashMap<String, usize>,
+    /// Hard constraints that `div`/`mod` lowering introduces. They define auxiliary
+    /// variables, so they hold in every model and are asserted unconditionally.
+    side: Vec<LinConstraint>,
+    /// Set only by the integer (DPLL(T)) lowering, which can carry `side`.
+    allow_int_ops: bool,
+    /// Counter for fresh auxiliary variable names.
+    aux: usize,
 }
 
 impl LraCtx {
@@ -891,6 +1009,13 @@ impl LraCtx {
         self.vars.push(name.to_string());
         self.idx.insert(name.to_string(), i);
         i
+    }
+
+    /// A fresh auxiliary name. It starts with `!`, which no SMT-LIB symbol can, so it
+    /// never clashes with a declared name.
+    fn fresh_aux(&mut self, tag: &str) -> String {
+        self.aux += 1;
+        format!("!{tag}{}", self.aux)
     }
 }
 
@@ -1073,8 +1198,14 @@ fn linear(term: &Term, ctx: &mut LraCtx) -> Result<Linear, SmtError> {
             if args.len() != 2 {
                 return Err(SmtError::BadArity("'*' expects 2 arguments".into()));
             }
-            match (&args[0], &args[1]) {
-                (Term::Num(r), other) | (other, Term::Num(r)) => {
+            let scaled = match (const_value(&args[0]), const_value(&args[1])) {
+                (Some(k), _) => Some((k, &args[1])),
+                (None, Some(k)) => Some((k, &args[0])),
+                (None, None) => None,
+            };
+            match scaled {
+                Some((k, other)) => {
+                    let r = &k;
                     let l = linear(other, ctx)?;
                     let coeffs = l
                         .coeffs
@@ -1088,18 +1219,76 @@ fn linear(term: &Term, ctx: &mut LraCtx) -> Result<Linear, SmtError> {
                         .ok_or_else(|| SmtError::BadNumber("multiplication overflow".into()))?;
                     Ok(Linear { coeffs, constant })
                 }
-                _ => Err(SmtError::Unsupported(
+                None => Err(SmtError::Unsupported(
                     "non-linear multiplication is not supported".into(),
                 )),
             }
+        }
+        Term::App(op @ (Op::IntDiv | Op::Mod), args) => {
+            if !ctx.allow_int_ops {
+                return Err(SmtError::Unsupported(
+                    "div and mod need the integer (DPLL(T)) path".into(),
+                ));
+            }
+            if args.len() != 2 {
+                return Err(SmtError::BadArity("div and mod expect 2 arguments".into()));
+            }
+            let divisor = match const_value(&args[1]) {
+                Some(r) if r.den() == 1 && r.num() != 0 => r.num(),
+                Some(_) => {
+                    return Err(SmtError::BadNumber(
+                        "div or mod by zero or by a non-integer".into(),
+                    ))
+                }
+                None => {
+                    return Err(SmtError::Unsupported(
+                        "div and mod by a non-constant are not supported".into(),
+                    ))
+                }
+            };
+            let t = linear(&args[0], ctx)?;
+            let q_name = ctx.fresh_aux("div");
+            let r_name = ctx.fresh_aux("mod");
+            let q = ctx.intern(&q_name);
+            let r = ctx.intern(&r_name);
+            let n = ctx.vars.len();
+            let ovf = || SmtError::BadNumber("arithmetic overflow".into());
+            let mut lhs = t.coeffs.clone();
+            lhs.resize(n, Rational::zero());
+            // t = c*q + r, written as E <= -t.constant and -E <= t.constant, where
+            // E = t.coeffs - c*e_q - e_r.
+            let cq = Rational::new(divisor, 1).ok_or_else(ovf)?;
+            lhs[q] = lhs[q].add(cq.neg()).ok_or_else(ovf)?;
+            lhs[r] = lhs[r].add(Rational::from_i64(-1)).ok_or_else(ovf)?;
+            let neg_lhs: Vec<Rational> = lhs.iter().map(|c| c.neg()).collect();
+            ctx.side.push(LinConstraint::le(lhs, t.constant.neg()));
+            ctx.side.push(LinConstraint::le(neg_lhs, t.constant));
+            // 0 <= r, and r <= |c| - 1.
+            let mut nonneg_r = vec![Rational::zero(); n];
+            nonneg_r[r] = Rational::from_i64(-1);
+            ctx.side.push(LinConstraint::le(nonneg_r, Rational::zero()));
+            let bound = divisor.checked_abs().ok_or_else(ovf)? - 1;
+            let mut below_r = vec![Rational::zero(); n];
+            below_r[r] = Rational::from_i64(1);
+            ctx.side.push(LinConstraint::le(
+                below_r,
+                Rational::new(bound, 1).ok_or_else(ovf)?,
+            ));
+            let idx = if matches!(op, Op::IntDiv) { q } else { r };
+            let mut coeffs = vec![Rational::zero(); n];
+            coeffs[idx] = Rational::from_i64(1);
+            Ok(Linear {
+                coeffs,
+                constant: Rational::zero(),
+            })
         }
         Term::App(Op::Div, args) => {
             if args.len() != 2 {
                 return Err(SmtError::BadArity("'/' expects 2 arguments".into()));
             }
-            let denom = match &args[1] {
-                Term::Num(r) if !r.is_zero() => *r,
-                Term::Num(_) => return Err(SmtError::BadNumber("division by zero".into())),
+            let denom = match const_value(&args[1]) {
+                Some(r) if !r.is_zero() => r,
+                Some(_) => return Err(SmtError::BadNumber("division by zero".into())),
                 _ => {
                     return Err(SmtError::Unsupported(
                         "division by a non-constant is not supported".into(),
@@ -1128,6 +1317,30 @@ fn linear(term: &Term, ctx: &mut LraCtx) -> Result<Linear, SmtError> {
     }
 }
 
+/// The value of a constant arithmetic term: a numeral, or `-`, `+` and `*` over
+/// constants. `None` if the term mentions a variable or overflows.
+fn const_value(term: &Term) -> Option<Rational> {
+    match term {
+        Term::Num(r) => Some(*r),
+        Term::App(Op::Sub, args) => {
+            let (first, rest) = args.split_first()?;
+            let first = const_value(first)?;
+            if rest.is_empty() {
+                return Some(first.neg());
+            }
+            rest.iter()
+                .try_fold(first, |acc, a| acc.add(const_value(a)?.neg()))
+        }
+        Term::App(Op::Add, args) => args
+            .iter()
+            .try_fold(Rational::zero(), |acc, a| acc.add(const_value(a)?)),
+        Term::App(Op::Mul, args) => args
+            .iter()
+            .try_fold(Rational::from_i64(1), |acc, a| acc.mul(const_value(a)?)),
+        _ => None,
+    }
+}
+
 fn sub_vec(a: &[Rational], b: &[Rational]) -> Result<Vec<Rational>, SmtError> {
     let n = a.len().max(b.len());
     let mut out = Vec::with_capacity(n);
@@ -1151,9 +1364,82 @@ struct Encoder {
     clauses: Vec<Vec<i32>>,
     next_var: u32,
     bool_vars: HashMap<String, i32>,
+    /// Present only for the DPLL(T) lowering: arithmetic comparisons become atoms.
+    arith: Option<ArithState>,
+}
+
+/// State of the DPLL(T) lowering that the Tseitin encoder shares.
+#[derive(Default)]
+struct ArithState {
+    ctx: LraCtx,
+    /// Each atom: its SAT variable, and its constraint as a positive literal.
+    atoms: Vec<(i32, LinConstraint)>,
+    /// Names of the Int and Real symbols, to tell arithmetic equalities from `Bool` ones.
+    arith_syms: HashSet<String>,
+}
+
+/// Whether two constraints are equal, treating missing trailing coefficients as zero.
+fn same_constraint(a: &LinConstraint, b: &LinConstraint) -> bool {
+    if a.strict != b.strict || a.rhs != b.rhs {
+        return false;
+    }
+    let n = a.coeffs.len().max(b.coeffs.len());
+    (0..n).all(|i| {
+        a.coeffs.get(i).copied().unwrap_or_else(Rational::zero)
+            == b.coeffs.get(i).copied().unwrap_or_else(Rational::zero)
+    })
 }
 
 impl Encoder {
+    /// Whether a term denotes an arithmetic value, so that `=` between two of them is
+    /// an arithmetic equality and not a Boolean one.
+    fn is_arith_term(&self, term: &Term) -> bool {
+        match term {
+            Term::Num(_) => true,
+            Term::Sym(name) => self
+                .arith
+                .as_ref()
+                .is_some_and(|a| a.arith_syms.contains(name)),
+            Term::App(Op::Add | Op::Sub | Op::Mul | Op::Div | Op::IntDiv | Op::Mod, _) => true,
+            _ => false,
+        }
+    }
+
+    /// The SAT variable for an arithmetic atom, shared by equal constraints.
+    fn arith_atom(&mut self, c: LinConstraint) -> i32 {
+        if let Some(state) = &self.arith {
+            if let Some((v, _)) = state.atoms.iter().find(|(_, a)| same_constraint(a, &c)) {
+                return *v;
+            }
+        }
+        let v = self.fresh();
+        if let Some(state) = self.arith.as_mut() {
+            state.atoms.push((v, c));
+        }
+        v
+    }
+
+    /// Encodes `args[0] op args[1]` as an atom, true under `polarity` exactly when the
+    /// comparison holds.
+    fn encode_cmp(&mut self, op: Op, args: &[Term], polarity: bool) -> Result<i32, SmtError> {
+        let (dir, strict) = match op {
+            Op::Le => (CmpDir::Le, false),
+            Op::Lt => (CmpDir::Le, true),
+            Op::Ge => (CmpDir::Ge, false),
+            _ => (CmpDir::Ge, true),
+        };
+        let mut out = Vec::new();
+        let state = self.arith.as_mut().ok_or_else(|| {
+            SmtError::Unsupported("arithmetic comparison outside the DPLL(T) lowering".into())
+        })?;
+        mk_cmp(args, &mut state.ctx, &mut out, dir, strict)?;
+        let c = out
+            .pop()
+            .ok_or_else(|| SmtError::BadArity("comparison produced no constraint".into()))?;
+        let v = self.arith_atom(c);
+        Ok(if polarity { v } else { -v })
+    }
+
     fn intern_bool(&mut self, name: &str) -> i32 {
         if let Some(&v) = self.bool_vars.get(name) {
             return v;
@@ -1179,6 +1465,22 @@ impl Encoder {
         // Convention: the returned literal `l` is *true* iff `term` has the truth value
         // `polarity` (so `l` true <=> term is true, when `polarity` is true).
         let l = match term {
+            Term::App(op @ (Op::Le | Op::Lt | Op::Ge | Op::Gt), args) if self.arith.is_some() => {
+                self.encode_cmp(*op, args, polarity)?
+            }
+            Term::App(Op::Eq, args)
+                if self.arith.is_some() && args.len() == 2 && self.is_arith_term(&args[0]) =>
+            {
+                // a = b  is  a <= b and b <= a
+                let both = Term::App(
+                    Op::And,
+                    vec![
+                        Term::App(Op::Le, vec![args[0].clone(), args[1].clone()]),
+                        Term::App(Op::Le, vec![args[1].clone(), args[0].clone()]),
+                    ],
+                );
+                self.encode(&both, polarity)?
+            }
             Term::Bool(b) => {
                 let v = self.fresh();
                 self.add_clause(vec![if *b { v } else { -v }]);
@@ -1333,7 +1635,7 @@ impl Encoder {
             | Term::App(Op::Add, _)
             | Term::App(Op::Sub, _)
             | Term::App(Op::Mul, _)
-            | Term::App(Op::Div, _)
+            | Term::App(Op::Div | Op::IntDiv | Op::Mod, _)
             | Term::App(
                 Op::BvNot
                 | Op::BvNeg

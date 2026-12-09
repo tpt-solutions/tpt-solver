@@ -1005,8 +1005,41 @@ pub enum BvFormula {
 }
 
 /// Bit-blast a conjunction of Boolean formulas into CNF. Returns `None` on
-/// malformed input, as [`blast_bv`] does.
+/// malformed input, as [`blast_bv`] does. The atoms are simplified first (see
+/// [`crate::bv_simplify`]).
 pub fn blast_formulas(var_count: u32, formulas: &[BvFormula]) -> Option<BlastedBv> {
+    let atoms: Vec<BvAssertion> = formulas.iter().flat_map(atoms_of).cloned().collect();
+    if !crate::bv_simplify::vars_consistent(&atoms, var_count) {
+        return None;
+    }
+    let simplified: Vec<BvFormula> = formulas
+        .iter()
+        .map(crate::bv_simplify::simplify_formula)
+        .collect();
+    blast_formulas_unsimplified(var_count, &simplified)
+}
+
+/// The atoms of a formula, for the well-formedness check.
+fn atoms_of(f: &BvFormula) -> Vec<&BvAssertion> {
+    fn go<'a>(f: &'a BvFormula, out: &mut Vec<&'a BvAssertion>) {
+        match f {
+            BvFormula::Const(_) => {}
+            BvFormula::Atom(a) => out.push(a),
+            BvFormula::Not(inner) => go(inner, out),
+            BvFormula::And(parts) | BvFormula::Or(parts) => {
+                for p in parts {
+                    go(p, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(f, &mut out);
+    out
+}
+
+/// [`blast_formulas`] without simplification. Kept for differential tests.
+pub fn blast_formulas_unsimplified(var_count: u32, formulas: &[BvFormula]) -> Option<BlastedBv> {
     let mut blaster = Blaster::new();
     let mut var_bits: Vec<Vec<i32>> = vec![Vec::new(); var_count as usize];
     for f in formulas {
@@ -1044,8 +1077,23 @@ fn formula_holds(f: &BvFormula, values: &[u128]) -> Option<bool> {
 }
 
 /// Bit-blast a conjunction of assertions into CNF. Returns `None` on malformed
-/// input (bad widths, unknown/inconsistent variables).
+/// input (bad widths, unknown/inconsistent variables). The terms are simplified
+/// first (see [`crate::bv_simplify`]), which shrinks the circuits without changing
+/// the variables.
 pub fn blast_bv(var_count: u32, assertions: &[BvAssertion]) -> Option<BlastedBv> {
+    if !crate::bv_simplify::vars_consistent(assertions, var_count) {
+        return None;
+    }
+    let simplified: Vec<BvAssertion> = assertions
+        .iter()
+        .map(crate::bv_simplify::simplify_assertion)
+        .collect();
+    blast_bv_unsimplified(var_count, &simplified)
+}
+
+/// [`blast_bv`] without simplification. Kept for differential tests and for
+/// measuring the effect of the rewrites.
+pub fn blast_bv_unsimplified(var_count: u32, assertions: &[BvAssertion]) -> Option<BlastedBv> {
     let mut blaster = Blaster::new();
     let mut var_bits: Vec<Vec<i32>> = vec![Vec::new(); var_count as usize];
     for a in assertions {

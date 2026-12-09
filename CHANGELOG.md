@@ -7,6 +7,17 @@ All notable changes to tpt-solver are recorded here. The format is based on
 
 ### Added
 
+- QF_LIA and a lazy DPLL(T) loop for QF_LRA and QF_LIA. Integer problems are decided
+  over the non-negative split coordinates. Branch and bound is the fallback, and
+  Gomory cuts are tried first. Every lemma and every model is checked by the kernel.
+  Also `div` and `mod` by constants, with SMT-LIB Euclidean semantics. Design note:
+  `docs/internal/dpllt.md`.
+- Gomory cuts for QF_LIA. A cut comes from the tableau row of a fractional coordinate.
+  It is a Chvátal–Gomory cut, certified by its multipliers, and the kernel re-derives
+  it.
+- Bit-vector simplification before bit-blasting: constant folding and sound identities,
+  with a guard that the variables are consistent before blasting.
+
 - QF_BV bit-vectors now support widths up to 128 bits (was 64). Values, the
   evaluator, the independent checker, and the SMT-LIB2 literals and `concat` /
   `extract` limits all moved to 128 bits.
@@ -55,6 +66,13 @@ All notable changes to tpt-solver are recorded here. The format is based on
 - Kani proof harnesses run in the scheduled job rather than on every CI run.
 
 ### Fixed
+
+- `Int` symbols were treated as reals, so an integer problem such as `0 < x < 1` could
+  get a rational answer. `Script::to_lra` now rejects them, and the integer path gives
+  the answer.
+- Fourier–Motzkin elimination ran out of fuel on small systems, because it kept rows
+  that a tighter row with the same coefficients dominated. It now prunes them. Strict
+  systems that Simplex cannot classify are decided by Fourier–Motzkin too.
 
 - The QF_BV proof note is only printed for UNSAT answers.
 - The `changelog` manifest key, which Cargo rejected, is removed.

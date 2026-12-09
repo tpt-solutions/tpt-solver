@@ -29,6 +29,7 @@ extern crate alloc;
 
 pub mod array;
 pub mod bv;
+pub mod dpllt;
 pub mod lra;
 pub mod lrat;
 pub mod outcome;

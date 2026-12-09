@@ -677,7 +677,7 @@ fn add_term(eg: &mut EGraph, term: &Term) -> Result<Id, SmtError> {
         | Term::App(Op::Add, _)
         | Term::App(Op::Sub, _)
         | Term::App(Op::Mul, _)
-        | Term::App(Op::Div, _) => Err(SmtError::Unsupported(
+        | Term::App(Op::Div | Op::IntDiv | Op::Mod, _) => Err(SmtError::Unsupported(
             "non-boolean term in a boolean formula".into(),
         )),
     }
