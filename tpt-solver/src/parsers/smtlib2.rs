@@ -1407,7 +1407,11 @@ pub fn parse_script(input: &str) -> Result<Script, SmtError> {
 }
 
 fn whole_document(error: SmtError) -> Located<SmtError> {
-    Located { line: 0, column: 0, error }
+    Located {
+        line: 0,
+        column: 0,
+        error,
+    }
 }
 
 /// The token index at which each top-level item of `toks` starts, in order.

@@ -320,8 +320,11 @@ pub fn parse_mps_located(input: &str) -> Result<LraProblem, Located<MpsError>> {
 
     for (i, kind) in constraint_rows.iter().enumerate() {
         let rhs = rhs_val[i];
-        let (lo, hi) =
-            row_bounds(*kind, rhs, range_val[i]).map_err(|error| Located { line: 0, column: 0, error })?;
+        let (lo, hi) = row_bounds(*kind, rhs, range_val[i]).map_err(|error| Located {
+            line: 0,
+            column: 0,
+            error,
+        })?;
         let mut coeffs = vec![Rational::zero(); n];
         for &(col, val) in &sparse[i] {
             coeffs[col] = coeffs[col]
@@ -329,7 +332,11 @@ pub fn parse_mps_located(input: &str) -> Result<LraProblem, Located<MpsError>> {
                 .ok_or_else(|| {
                     MpsError::BadNumber("coefficient accumulation overflowed".to_string())
                 })
-                .map_err(|error| Located { line: 0, column: 0, error })?;
+                .map_err(|error| Located {
+                    line: 0,
+                    column: 0,
+                    error,
+                })?;
         }
         if let Some(u) = hi {
             constraints.push(LinConstraint {

@@ -28,7 +28,11 @@ impl<E: core::fmt::Display> core::fmt::Display for Located<E> {
         } else if self.column == 0 {
             write!(f, "line {}: {}", self.line, self.error)
         } else {
-            write!(f, "line {}, column {}: {}", self.line, self.column, self.error)
+            write!(
+                f,
+                "line {}, column {}: {}",
+                self.line, self.column, self.error
+            )
         }
     }
 }
