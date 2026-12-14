@@ -11,11 +11,17 @@
 //! derivable iff assuming the negations of all literals of `C` makes the existing
 //! clause set yield a conflict by unit propagation. This alone is sufficient to prove
 //! UNSAT for purely-RUP proofs and is independently trustworthy.
+//!
+//! The propagation uses two watched literals per clause, and the checker keeps its
+//! top-level assignment across proof steps. Each step then costs work proportional
+//! to what its propagation touches, not to the size of the whole database.
 
 extern crate alloc;
 use crate::outcome::Outcome;
+use alloc::vec;
 use alloc::vec::Vec;
 use tpt_solver_core::ir::Lit;
+
 /// A single derived clause in a proof, with its (optional) LRAT hint clause ids.
 ///
 /// The hint is *not* required for the RUP soundness check (we recompute via unit
@@ -49,12 +55,230 @@ impl LratProof {
     }
 }
 
-/// A clause's polarity state under an assignment, used by the propagation loop.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LitState {
-    True,
-    False,
-    Unassigned,
+/// The code of a literal: variable `v` positive is `2v`, negative is `2v + 1`.
+#[inline]
+fn code_of(lit: &Lit<()>) -> usize {
+    let v = lit.var().get() as usize;
+    2 * v + usize::from(!lit.is_positive())
+}
+
+/// The value of literal `code` under `val`: `1` true, `-1` false, `0` unassigned.
+#[inline]
+fn lit_value(val: &[i8], code: usize) -> i8 {
+    let s = val[code >> 1];
+    if code & 1 == 0 {
+        s
+    } else {
+        -s
+    }
+}
+
+/// An incremental RUP checker over a clause database with two watched literals per
+/// clause.
+///
+/// The top level holds the unit consequences of the clauses added so far. A RUP
+/// check assumes the negations of a clause, propagates, and then undoes back to the
+/// top level. The watches need no restoring on undo, the usual property of
+/// watched-literal propagation.
+struct RupChecker {
+    var_count: u32,
+    /// Per variable: `1` true, `-1` false, `0` unassigned.
+    val: Vec<i8>,
+    /// Clauses of two or more literals. The first two literals are watched.
+    clauses: Vec<Vec<usize>>,
+    /// Per literal code: the clauses that watch it.
+    watches: Vec<Vec<usize>>,
+    /// Literal codes made true, in order. The prefix up to the top level is kept.
+    trail: Vec<usize>,
+    /// Number of trail entries already propagated.
+    qhead: usize,
+    /// The top level is already contradictory, so every clause is RUP.
+    top_conflict: bool,
+}
+
+impl RupChecker {
+    fn new(var_count: u32) -> RupChecker {
+        let n = var_count as usize + 1;
+        RupChecker {
+            var_count,
+            val: vec![0; n],
+            clauses: Vec::new(),
+            watches: vec![Vec::new(); 2 * n],
+            trail: Vec::new(),
+            qhead: 0,
+            top_conflict: false,
+        }
+    }
+
+    /// The codes of `lits`, or `None` if a variable is out of range.
+    fn codes(&self, lits: &[Lit<()>]) -> Option<Vec<usize>> {
+        let mut out = Vec::with_capacity(lits.len());
+        for lit in lits {
+            if lit.var().get() > self.var_count {
+                return None;
+            }
+            out.push(code_of(lit));
+        }
+        Some(out)
+    }
+
+    /// Makes literal `code` true and records it on the trail.
+    fn assign(&mut self, code: usize) {
+        self.val[code >> 1] = if code & 1 == 0 { 1 } else { -1 };
+        self.trail.push(code);
+    }
+
+    /// Propagates the trail from `qhead`. Returns `true` on a conflict.
+    fn propagate(&mut self) -> bool {
+        while self.qhead < self.trail.len() {
+            let p = self.trail[self.qhead];
+            self.qhead += 1;
+            let falsified = p ^ 1;
+            let mut watching = core::mem::take(&mut self.watches[falsified]);
+            let mut keep = 0;
+            let mut i = 0;
+            let mut conflict = false;
+            while i < watching.len() {
+                let ci = watching[i];
+                i += 1;
+                let clause = &mut self.clauses[ci];
+                if clause[0] == falsified {
+                    clause.swap(0, 1);
+                }
+                // The other watch is true: the clause is satisfied, keep watching.
+                if lit_value(&self.val, clause[0]) == 1 {
+                    watching[keep] = ci;
+                    keep += 1;
+                    continue;
+                }
+                // Look for a literal that is not false to watch instead.
+                let replacement =
+                    (2..clause.len()).find(|&k| lit_value(&self.val, clause[k]) != -1);
+                if let Some(k) = replacement {
+                    clause.swap(1, k);
+                    let new_watch = clause[1];
+                    self.watches[new_watch].push(ci);
+                    continue;
+                }
+                // No replacement: the clause is unit on `clause[0]`, or conflicting.
+                watching[keep] = ci;
+                keep += 1;
+                let first = clause[0];
+                match lit_value(&self.val, first) {
+                    0 => {
+                        self.val[first >> 1] = if first & 1 == 0 { 1 } else { -1 };
+                        self.trail.push(first);
+                    }
+                    -1 => {
+                        conflict = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            // On a conflict, keep the watches that were not yet visited.
+            while i < watching.len() {
+                watching[keep] = watching[i];
+                keep += 1;
+                i += 1;
+            }
+            watching.truncate(keep);
+            self.watches[falsified] = watching;
+            if conflict {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Adds a clause to the top level. Returns `false` on malformed input.
+    fn add(&mut self, lits: &[Lit<()>]) -> bool {
+        let Some(mut c) = self.codes(lits) else {
+            return false;
+        };
+        if self.top_conflict {
+            return true;
+        }
+        c.sort_unstable();
+        c.dedup();
+        // A tautology holds in every assignment, so it never propagates or conflicts.
+        // Its two codes 2v and 2v+1 are adjacent once sorted.
+        if c.windows(2).any(|w| w[0] ^ 1 == w[1]) {
+            return true;
+        }
+        match c.len() {
+            0 => self.top_conflict = true,
+            1 => match lit_value(&self.val, c[0]) {
+                1 => {}
+                -1 => self.top_conflict = true,
+                _ => self.assign(c[0]),
+            },
+            _ => {
+                // Non-false literals first, so the watches sit on them when possible.
+                c.sort_by_key(|&x| lit_value(&self.val, x) == -1);
+                let (first, second) = (c[0], c[1]);
+                if lit_value(&self.val, first) == -1 {
+                    self.top_conflict = true;
+                } else {
+                    let unit =
+                        lit_value(&self.val, first) == 0 && lit_value(&self.val, second) == -1;
+                    let ci = self.clauses.len();
+                    self.watches[first].push(ci);
+                    self.watches[second].push(ci);
+                    self.clauses.push(c);
+                    if unit {
+                        self.assign(first);
+                    }
+                }
+            }
+        }
+        if !self.top_conflict && self.propagate() {
+            self.top_conflict = true;
+        }
+        true
+    }
+
+    /// Whether `derived` is RUP with respect to the clauses added so far.
+    ///
+    /// Returns [`Outcome::Accept`] if assuming the negations of `derived` forces a
+    /// conflict, [`Outcome::Reject`] if not, and [`Outcome::Inconclusive`] on a
+    /// literal outside the variable range.
+    fn check(&mut self, derived: &[Lit<()>]) -> Outcome {
+        if self.top_conflict {
+            return Outcome::Accept;
+        }
+        let Some(codes) = self.codes(derived) else {
+            return Outcome::Inconclusive;
+        };
+        let mark = self.trail.len();
+        let mut conflict = false;
+        for &c in &codes {
+            let neg = c ^ 1;
+            match lit_value(&self.val, neg) {
+                1 => {}
+                -1 => {
+                    conflict = true;
+                    break;
+                }
+                _ => self.assign(neg),
+            }
+        }
+        if !conflict {
+            conflict = self.propagate();
+        }
+        // Undo back to the top level, which is fully propagated.
+        while self.trail.len() > mark {
+            if let Some(code) = self.trail.pop() {
+                self.val[code >> 1] = 0;
+            }
+        }
+        self.qhead = mark;
+        if conflict {
+            Outcome::Accept
+        } else {
+            Outcome::Reject
+        }
+    }
 }
 
 /// Check whether `derived` is RUP with respect to `database` (the clauses already
@@ -69,102 +293,13 @@ pub fn check_rup(database: &[Vec<Lit<()>>], derived: &[Lit<()>], var_count: u32)
     if var_count == 0 {
         return Outcome::Inconclusive;
     }
-    let mut state = Vec::with_capacity(var_count as usize);
-    state.resize(var_count as usize, LitState::Unassigned);
-
-    // Assume the negations of the derived clause's literals.
-    for lit in derived {
-        let idx = lit.var().index();
-        if lit.var().get() > var_count {
+    let mut rup = RupChecker::new(var_count);
+    for clause in database {
+        if !rup.add(clause) {
             return Outcome::Inconclusive;
         }
-        let want = if lit.is_positive() {
-            LitState::False
-        } else {
-            LitState::True
-        };
-        state[idx] = want;
     }
-
-    // An empty clause already in the database is a contradiction, so every clause
-    // (including the empty one) is RUP with respect to it.
-    if database.iter().any(|c| c.is_empty()) {
-        return Outcome::Accept;
-    }
-
-    // Unit propagation to fixpoint.
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for clause in database {
-            // The pending unit literal, if exactly one is unassigned so far: its
-            // variable index *and* the state that variable must take to satisfy
-            // this literal (`True` if the literal is positive, `False` if it's
-            // negated) — losing the polarity here and always assigning `True`
-            // would silently corrupt unit propagation for negative unit literals.
-            let mut unassigned: Option<(usize, LitState)> = None;
-            let mut false_count = 0usize;
-            for lit in clause {
-                let idx = lit.var().index();
-                if lit.var().get() > var_count {
-                    return Outcome::Inconclusive;
-                }
-                let s = state[idx];
-                let polarized = if lit.is_positive() {
-                    s
-                } else {
-                    match s {
-                        LitState::True => LitState::False,
-                        LitState::False => LitState::True,
-                        LitState::Unassigned => LitState::Unassigned,
-                    }
-                };
-                match polarized {
-                    LitState::True => {
-                        unassigned = None;
-                        break;
-                    }
-                    LitState::False => false_count += 1,
-                    LitState::Unassigned => {
-                        let desired = if lit.is_positive() {
-                            LitState::True
-                        } else {
-                            LitState::False
-                        };
-                        match unassigned {
-                            // A repeated copy of the same literal is still one open
-                            // literal: it must not block propagation.
-                            Some((prev, want)) if prev == idx && want == desired => {}
-                            // The opposite literal on the same variable makes the
-                            // clause a tautology, which no assignment falsifies.
-                            Some((prev, _)) if prev == idx => {
-                                unassigned = None;
-                                break;
-                            }
-                            // Two distinct open literals: nothing to propagate yet.
-                            Some(_) => {
-                                unassigned = None;
-                                break;
-                            }
-                            None => unassigned = Some((idx, desired)),
-                        }
-                    }
-                }
-            }
-            if unassigned.is_none() && false_count == clause.len() && !clause.is_empty() {
-                // All literals false -> conflict. The RUP clause is derivable.
-                return Outcome::Accept;
-            }
-            if let Some((idx, desired)) = unassigned {
-                if state[idx] == LitState::Unassigned {
-                    state[idx] = desired;
-                    changed = true;
-                }
-            }
-        }
-    }
-
-    Outcome::Reject
+    rup.check(derived)
 }
 
 /// Verify a full proof: every step must be RUP-derivable from the original CNF plus
@@ -176,16 +311,22 @@ pub fn check_rup(database: &[Vec<Lit<()>>], derived: &[Lit<()>], var_count: u32)
 /// end in contradiction; [`Outcome::Inconclusive`] on malformed input.
 #[inline]
 pub fn check_proof(cnf: &[Vec<Lit<()>>], proof: &LratProof, var_count: u32) -> Outcome {
-    let mut database: Vec<Vec<Lit<()>>> =
-        alloc::vec::Vec::with_capacity(cnf.len() + proof.steps().len());
-    for c in cnf {
-        database.push(c.clone());
+    if var_count == 0 {
+        return Outcome::Reject;
     }
-    for step in proof.steps() {
-        if check_rup(&database, &step.clause, var_count) != Outcome::Accept {
+    let mut rup = RupChecker::new(var_count);
+    for clause in cnf {
+        if !rup.add(clause) {
             return Outcome::Reject;
         }
-        database.push(step.clause.clone());
+    }
+    for step in proof.steps() {
+        if rup.check(&step.clause) != Outcome::Accept {
+            return Outcome::Reject;
+        }
+        if !rup.add(&step.clause) {
+            return Outcome::Reject;
+        }
     }
     // UNSAT requires the final derived clause to be empty (a contradiction).
     match proof.steps().last() {
@@ -310,5 +451,62 @@ mod tests {
             vec![Lit::new(var(2), false)],
         ];
         assert_eq!(check_rup(&db, &[], 2), Outcome::Reject);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod watched_tests {
+    use super::*;
+    use tpt_solver_core::ir::VarId;
+
+    fn lit(id: u32, positive: bool) -> Lit<()> {
+        Lit::new(VarId::new(id).unwrap(), positive)
+    }
+
+    #[test]
+    fn long_implication_chain_is_rup_and_leaves_no_state_behind() {
+        let n: u32 = 300;
+        let mut db: Vec<Vec<Lit<()>>> = vec![vec![lit(1, true)]];
+        for i in 1..n {
+            db.push(vec![lit(i, false), lit(i + 1, true)]);
+        }
+        let goal = [lit(n, true)];
+        assert_eq!(check_rup(&db, &goal, n), Outcome::Accept);
+        // Without the unit, the goal is not implied. The earlier check must not leak.
+        assert_eq!(check_rup(&db[1..], &goal, n), Outcome::Reject);
+        // Repeating the check gives the same answer.
+        assert_eq!(check_rup(&db, &goal, n), Outcome::Accept);
+    }
+
+    #[test]
+    fn proof_steps_build_on_each_other() {
+        // (x1 v x2), (!x1 v x3), (!x2 v x3), (!x3 v x4), (!x4): derive x3, then x4,
+        // then the empty clause.
+        let cnf = vec![
+            vec![lit(1, true), lit(2, true)],
+            vec![lit(1, false), lit(3, true)],
+            vec![lit(2, false), lit(3, true)],
+            vec![lit(3, false), lit(4, true)],
+            vec![lit(4, false)],
+        ];
+        let step = |clause: Vec<Lit<()>>| LratStep {
+            clause,
+            hints: vec![],
+        };
+        let proof = LratProof::new(vec![
+            step(vec![lit(3, true)]),
+            step(vec![lit(4, true)]),
+            step(vec![]),
+        ]);
+        assert_eq!(check_proof(&cnf, &proof, 4), Outcome::Accept);
+        // On a satisfiable formula, a clause that is not implied is rejected: (x1) is
+        // not RUP from (x1 v x2), (!x2 v x3), since x1 = false, x2 = true is a model.
+        let sat = vec![
+            vec![lit(1, true), lit(2, true)],
+            vec![lit(2, false), lit(3, true)],
+        ];
+        let bad = LratProof::new(vec![step(vec![lit(1, true)]), step(vec![])]);
+        assert_eq!(check_proof(&sat, &bad, 3), Outcome::Reject);
     }
 }
