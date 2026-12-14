@@ -27,6 +27,7 @@
 //! and all traversals are iterative so adversarially deep terms cannot
 //! overflow the stack.
 
+use crate::cancel::Cancel;
 use crate::engine::SolveResult;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -1197,8 +1198,27 @@ pub fn solve_bv(var_count: u32, assertions: &[BvAssertion], fuel: u64) -> Option
 /// [`solve_bv`], a SAT model is self-checked, and an UNSAT answer carries the
 /// blast and its proof.
 pub fn solve_bv_formulas(var_count: u32, formulas: &[BvFormula], fuel: u64) -> Option<BvOutcome> {
+    solve_bv_formulas_cancellable(var_count, formulas, fuel, &Cancel::none())
+}
+
+/// Like [`solve_bv_formulas`], but the search also stops once `cancel` is
+/// requested, and then gives no answer. A caller that has timed out can request
+/// cancellation so that the abandoned search stops using CPU, instead of running
+/// until its fuel is spent. With `Cancel::none()` this is `solve_bv_formulas`.
+pub fn solve_bv_formulas_cancellable(
+    var_count: u32,
+    formulas: &[BvFormula],
+    fuel: u64,
+    cancel: &Cancel,
+) -> Option<BvOutcome> {
     let blasted = blast_formulas(var_count, formulas)?;
-    let ans = crate::sat::solve_cnf(blasted.var_count, &blasted.clauses, fuel);
+    let ans = crate::sat::solve_cnf_worker(
+        blasted.var_count,
+        &blasted.clauses,
+        fuel,
+        0,
+        cancel.clone(),
+    );
     match ans.result {
         SolveResult::Sat => {
             let values = model_values(var_count, &blasted.var_bits, &ans.model?)?;
@@ -1406,6 +1426,21 @@ mod tests {
     }
     fn eq(l: BvTerm, r: BvTerm) -> BvAssertion {
         BvAssertion::eq(l, r).unwrap()
+    }
+
+    #[test]
+    fn a_search_cancelled_before_it_starts_gives_no_answer() {
+        // x * y == -5 (mod 2^32) needs a search, so the cancellation is seen.
+        let product = BvTerm::mul(v(0, 32), v(1, 32)).unwrap();
+        let formulas = vec![BvFormula::Atom(eq(product, k(32, 0xFFFF_FFFB)))];
+        let cancel = Cancel::shared();
+        cancel.request();
+        assert!(solve_bv_formulas_cancellable(2, &formulas, 10_000_000, &cancel).is_none());
+        // Without the request the same problem is decided.
+        assert!(matches!(
+            solve_bv_formulas(2, &formulas, 10_000_000),
+            Some(BvOutcome::Sat(_))
+        ));
     }
 
     #[test]
