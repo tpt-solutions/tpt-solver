@@ -605,6 +605,18 @@ pub fn lra_model(constraints: &[LinConstraint]) -> Option<Option<Vec<Rational>>>
             return Some(Some(model));
         }
     }
+    // Every shift is infeasible, which says nothing about the strict system by
+    // itself. The non-strict relaxation contains every solution of the strict system,
+    // so if the relaxation is infeasible, so is the original. That case is decided
+    // here. A feasible relaxation with an empty interior for the strict constraints
+    // stays undecided, as before.
+    let relaxed: Vec<LinConstraint> = constraints
+        .iter()
+        .map(|c| LinConstraint::le(c.coeffs.clone(), c.rhs))
+        .collect();
+    if let Some(None) = solve_nonstrict(&relaxed) {
+        return Some(None);
+    }
     None
 }
 
