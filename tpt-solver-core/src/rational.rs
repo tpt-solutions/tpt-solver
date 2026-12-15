@@ -160,16 +160,59 @@ impl U256 {
         Some((q, r))
     }
 
-    fn gcd(mut a: U256, mut b: U256) -> U256 {
-        while !b.is_zero() {
-            let r = match a.divrem(b) {
-                Some((_, r)) => r,
-                None => return a,
-            };
-            a = b;
-            b = r;
+    /// `self >> n` for `n` below 256.
+    fn shr(self, n: u32) -> U256 {
+        match n {
+            0 => self,
+            1..=127 => U256 {
+                lo: (self.lo >> n) | (self.hi << (128 - n)),
+                hi: self.hi >> n,
+            },
+            128..=255 => U256 {
+                lo: self.hi >> (n - 128),
+                hi: 0,
+            },
+            _ => U256::ZERO,
         }
-        a
+    }
+
+    /// The number of trailing zero bits. Only meaningful for a nonzero value.
+    fn trailing_zeros(self) -> u32 {
+        if self.lo != 0 {
+            self.lo.trailing_zeros()
+        } else {
+            128 + self.hi.trailing_zeros()
+        }
+    }
+
+    /// Greatest common divisor. Binary (shift and subtract) GCD, so no 256-bit
+    /// division is needed.
+    fn gcd(a: U256, b: U256) -> U256 {
+        if a.is_zero() {
+            return b;
+        }
+        if b.is_zero() {
+            return a;
+        }
+        if a.hi == 0 && b.hi == 0 {
+            return U256::from_u128(gcd_u128(a.lo, b.lo));
+        }
+        let (za, zb) = (a.trailing_zeros(), b.trailing_zeros());
+        let common = za.min(zb);
+        let mut x = a.shr(za);
+        let mut y = b.shr(zb);
+        // Both are odd from here on.
+        loop {
+            if x > y {
+                core::mem::swap(&mut x, &mut y);
+            }
+            y = y.wrapping_sub(x);
+            if y.is_zero() {
+                break;
+            }
+            y = y.shr(y.trailing_zeros());
+        }
+        x.shl(common)
     }
 
     /// Decimal digits, most significant first.
@@ -191,6 +234,16 @@ impl U256 {
         digits.reverse();
         alloc::string::String::from_utf8(digits).unwrap_or_default()
     }
+}
+
+/// Euclid's gcd on 128-bit values.
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
 }
 
 impl PartialOrd for U256 {
@@ -457,6 +510,13 @@ fn cmp_fraction(a: Int, b: U256, c: Int, d: U256) -> Ordering {
 }
 
 impl Rational {
+    /// The number of bits needed for the larger of the numerator's magnitude and
+    /// the denominator. Arithmetic cost grows with it, so callers use it to charge
+    /// work.
+    pub fn bit_len(self) -> u32 {
+        self.num.mag.bits().max(self.den.bits())
+    }
+
     /// Whether the value is an integer (denominator one).
     pub fn is_integer(self) -> bool {
         self.den == U256::from_u128(1)
@@ -717,6 +777,28 @@ mod division_tests {
             v.lo |= u128::from(step() & 1);
         }
         v
+    }
+
+    /// Euclid's gcd built on `divrem`, as an independent reference.
+    fn euclid(mut a: U256, mut b: U256) -> U256 {
+        while !b.is_zero() {
+            let r = a.divrem(b).unwrap().1;
+            a = b;
+            b = r;
+        }
+        a
+    }
+
+    #[test]
+    fn binary_gcd_matches_euclid() {
+        let mut seed = 0xc0ffee_u64;
+        for _ in 0..3000 {
+            let a = next(&mut seed);
+            let b = next(&mut seed);
+            assert_eq!(U256::gcd(a, b), euclid(a, b));
+        }
+        let x = U256::from_u128(1 << 100).shl(3);
+        assert_eq!(U256::gcd(x, U256::from_u128(12)), U256::from_u128(4));
     }
 
     #[test]

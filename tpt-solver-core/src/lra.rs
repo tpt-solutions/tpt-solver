@@ -79,6 +79,21 @@ pub fn fourier_motzkin(input: &[LinConstraint]) -> Option<FmResult> {
     fourier_motzkin_with_fuel(input, u64::MAX)
 }
 
+/// The largest bit length among the rationals of two rows.
+fn row_bits(a: &Internal, b: &Internal) -> u32 {
+    let rows = [a, b];
+    rows.iter()
+        .flat_map(|r| {
+            r.coeffs
+                .iter()
+                .chain(r.mult.iter())
+                .chain(core::iter::once(&r.rhs))
+        })
+        .map(|x| x.bit_len())
+        .max()
+        .unwrap_or(0)
+}
+
 /// Run Fourier–Motzkin elimination, spending one unit of `fuel` per derived
 /// constraint.
 ///
@@ -143,10 +158,15 @@ pub fn fourier_motzkin_with_fuel(input: &[LinConstraint], fuel: u64) -> Option<F
                 // m1 = -coeff(lj) > 0, m2 = coeff(ui) > 0.
                 // Each derived row costs one unit per coefficient and per multiplier,
                 // so fuel bounds memory as well as time on wide systems.
-                if fuel < row_cost {
+                // Arithmetic on a row costs about the square of its limb count, so
+                // a row of wide rationals is charged more than a narrow one. Rows of
+                // at most 64 bits pay one unit, as before.
+                let limbs = u64::from(row_bits(ui, lj).div_ceil(64).max(1));
+                let cost = row_cost.saturating_mul(limbs * limbs);
+                if fuel < cost {
                     return None;
                 }
-                fuel -= row_cost;
+                fuel -= cost;
                 let m1 = lj.coeffs[k].neg();
                 let m2 = ui.coeffs[k];
                 let mut nc = vec![Rational::zero(); n];
@@ -169,6 +189,12 @@ pub fn fourier_motzkin_with_fuel(input: &[LinConstraint], fuel: u64) -> Option<F
                 });
             }
         }
+        // Pruning compares every pair of derived rows, so charge the pairs.
+        let pairs = (next.len() as u64).saturating_mul(next.len() as u64);
+        if fuel < pairs {
+            return None;
+        }
+        fuel -= pairs;
         prune_dominated(&mut next);
         cons = next;
     }
@@ -667,12 +693,13 @@ mod tests {
 
     #[test]
     fn fuel_exhaustion_is_undecided() {
-        // x <= 5, x >= 0: eliminating x examines two pairs (one unit each) and derives
-        // one row costing n + m = 1 + 2 = 3 units, so 5 units are exactly enough. Less
-        // fuel means "could not decide" (never a verdict).
+        // x <= 5, x >= 0: eliminating x examines two pairs (one unit each), derives one
+        // row costing n + m = 1 + 2 = 3 units, and pruning charges one unit for the one
+        // pair of derived rows. Six units are exactly enough. Less fuel means "could not
+        // decide" (never a verdict).
         let cons = vec![c(&[1], 5), c(&[-1], 0)];
-        assert_eq!(fourier_motzkin_with_fuel(&cons, 4), None);
-        assert_eq!(fourier_motzkin_with_fuel(&cons, 5), Some(FmResult::Sat));
+        assert_eq!(fourier_motzkin_with_fuel(&cons, 5), None);
+        assert_eq!(fourier_motzkin_with_fuel(&cons, 6), Some(FmResult::Sat));
     }
 
     #[test]
