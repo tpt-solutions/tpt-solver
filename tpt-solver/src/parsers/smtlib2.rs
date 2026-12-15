@@ -449,6 +449,22 @@ fn sexp_to_term(s: &Sexp) -> Result<Term, SmtError> {
                 return Err(SmtError::Parse("application head is not a symbol".into()));
             }
             if let Sexp::Atom(head) = &items[0] {
+                // `bvugt` and `bvsgt` are `bvult` and `bvslt` with the operands swapped.
+                let swapped = match head.as_str() {
+                    "bvugt" => Some(Op::BvUlt),
+                    "bvsgt" => Some(Op::BvSlt),
+                    _ => None,
+                };
+                if let Some(op) = swapped {
+                    let mut args = Vec::with_capacity(items.len() - 1);
+                    for a in &items[1..] {
+                        args.push(sexp_to_term(a)?);
+                    }
+                    if args.len() == 2 {
+                        args.swap(0, 1);
+                    }
+                    return Ok(Term::App(op, args));
+                }
                 if let Some(op) = op_from_str(head) {
                     let mut args = Vec::with_capacity(items.len() - 1);
                     for a in &items[1..] {

@@ -233,31 +233,49 @@ fn run_solve(cli: &Cli, path: &str) -> Result<ExitCode, CliError> {
         eprintln!("format: {}", format);
     }
 
-    let report = api::solve_str(&input, format, &opts)?;
-    let accepted = report.verdict.is_accept();
-
-    if let Some(proof_path) = &cli.emit_proof {
-        emit_proof(proof_path, &report, cli.output)?;
+    let reports = api::solve_str_each(&input, format, &opts)?;
+    if reports.len() > 1 && cli.emit_proof.is_some() {
+        return Err(CliError::Usage(format!(
+            "{} check-sat commands: --emit-proof needs a script with one query",
+            reports.len()
+        )));
     }
 
-    if cli.stats || cli.verbose > 0 {
-        eprintln!(
-            "stats: theory={} variables={} constraints={} workers={} elapsed={:.1}ms",
-            report.theory,
-            report.stats.variables,
-            report.stats.constraints,
-            report.stats.workers,
-            report.stats.elapsed.as_secs_f64() * 1000.0
-        );
-    }
+    // One report per check-sat, in order. The exit status is that of the first query
+    // the checker did not accept, or of the last query when all were accepted.
+    let mut result = None;
+    for report in &reports {
+        let accepted = report.verdict.is_accept();
+        if let Some(proof_path) = &cli.emit_proof {
+            emit_proof(proof_path, report, cli.output)?;
+        }
 
-    match cli.output {
-        Output::Human => print_human(&report, cli),
-        Output::Competition => print_competition(&report),
-        Output::Json => print_json(&report, cli),
-    }
+        if cli.stats || cli.verbose > 0 {
+            eprintln!(
+                "stats: theory={} variables={} constraints={} workers={} elapsed={:.1}ms",
+                report.theory,
+                report.stats.variables,
+                report.stats.constraints,
+                report.stats.workers,
+                report.stats.elapsed.as_secs_f64() * 1000.0
+            );
+        }
 
-    Ok(exit_code(&report, cli.output, accepted))
+        match cli.output {
+            Output::Human => print_human(report, cli),
+            Output::Competition => print_competition(report),
+            Output::Json => print_json(report, cli),
+        }
+
+        if result.is_none() && !accepted {
+            result = Some(exit_code(report, cli.output, false));
+        }
+    }
+    match (result, reports.last()) {
+        (Some(code), _) => Ok(code),
+        (None, Some(last)) => Ok(exit_code(last, cli.output, true)),
+        (None, None) => Ok(ExitCode::SUCCESS),
+    }
 }
 
 /// Exit status for a solve. Competition mode uses the SAT-competition codes. In the

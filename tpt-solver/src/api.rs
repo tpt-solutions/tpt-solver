@@ -456,17 +456,57 @@ fn solve_smtlib2(input: &str, opts: &Options, start: Clock) -> Result<Report, Er
     let script = parse_script_located(input).map_err(smt_located)?;
     // A script with one `check-sat` is answered at that point, with the
     // assertions in force there. Several queries need one answer each, which
-    // this report cannot carry: `reference::solve_bv_script` gives them for QF_BV.
+    // this report cannot carry: see `solve_str_each`.
     let script = match script.check_count() {
         0 => script,
         1 => script.at_check(0).expect("the single check-sat exists"),
         n => {
             return Err(smt_error(SmtError::Unsupported(format!(
-                "{n} check-sat commands: each query needs its own answer, which a single report cannot carry"
+                "{n} check-sat commands: each query needs its own answer, which a single report cannot carry (use solve_str_each)"
             ))));
         }
     };
+    solve_script(&script, opts, start)
+}
 
+/// One report per `check-sat` of an SMT-LIB script, in script order. Each query is
+/// answered with the assertions in force at its `check-sat`, as SMT-LIB defines the
+/// answer. A script with no `check-sat` gives one report for its whole body.
+///
+/// The per-query solves do not share work yet, so a script with many checks costs
+/// about as much as that many single solves. [`Options::timeout`] is not applied
+/// to multi-query scripts.
+pub fn solve_str_each(input: &str, format: Format, opts: &Options) -> Result<Vec<Report>, Error> {
+    if format != Format::SmtLib2 {
+        return solve_str(input, format, opts).map(|r| vec![r]);
+    }
+    let start = Clock::start();
+    let script = parse_script_located(input).map_err(smt_located)?;
+    let count = script.check_count();
+    if count <= 1 {
+        let single = match count {
+            0 => script,
+            _ => script.at_check(0).expect("the single check-sat exists"),
+        };
+        return Ok(vec![solve_script(&single, opts, start)?]);
+    }
+    (0..count)
+        .map(|i| {
+            let at = script
+                .at_check(i)
+                .ok_or_else(|| smt_error(SmtError::Unsupported("check-sat index".into())))?;
+            solve_script(&at, opts, Clock::start())
+        })
+        .collect()
+}
+
+/// Solves one SMT-LIB script that has at most one `check-sat`, already cut to the
+/// assertions in force there.
+fn solve_script(
+    script: &crate::parsers::smtlib2::Script,
+    opts: &Options,
+    start: Clock,
+) -> Result<Report, Error> {
     // Prefer linear arithmetic, then bit-vectors, then arrays, then propositional.
     match script.to_lra() {
         Ok(prob) => {
