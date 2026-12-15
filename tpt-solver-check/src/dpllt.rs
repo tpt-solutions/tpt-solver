@@ -40,14 +40,14 @@ fn literal_constraint(
     if !int_mode {
         return Some(c);
     }
-    if c.rhs.den() != 1 || c.coeffs.iter().any(|x| x.den() != 1) {
+    if !c.rhs.is_integer() || !c.coeffs.iter().all(|x| x.is_integer()) {
         return None;
     }
-    let mut rhs = c.rhs.num();
+    let mut rhs = c.rhs.num()?;
     if c.strict {
         rhs = rhs.checked_sub(1)?;
     }
-    let mut coeffs: Vec<i128> = c.coeffs.iter().map(|x| x.num()).collect();
+    let mut coeffs: Vec<i128> = c.coeffs.iter().map(|x| x.num()).collect::<Option<_>>()?;
     let g = coeffs.iter().fold(0i128, |acc, &x| gcd(acc, x));
     if g > 1 {
         for x in coeffs.iter_mut() {
@@ -110,7 +110,7 @@ pub fn check_theory_lemma(
 
 /// `⌊r⌋` for a canonical rational.
 fn floor_of(r: Rational) -> Option<Rational> {
-    Rational::new(r.num().div_euclid(r.den()), 1)
+    r.floor()
 }
 
 /// The Gomory cut for `premises` (integral, non-strict) and multipliers `mu`, written
@@ -164,7 +164,7 @@ pub fn check_gomory_lemma(
         let Some(atom) = lit.checked_abs().and_then(|v| atom_of(atoms, v)) else {
             return Outcome::Reject;
         };
-        if mu.den() != 1 && !clause.contains(&-lit) {
+        if !mu.is_integer() && !clause.contains(&-lit) {
             return Outcome::Reject;
         }
         match literal_constraint(&atom.constraint, lit > 0, true) {
@@ -222,7 +222,7 @@ pub fn check_dpllt_sat(
         }
     }
 
-    if int_mode && values.iter().any(|v| v.den() != 1 || v.is_negative()) {
+    if int_mode && values.iter().any(|v| !v.is_integer() || v.is_negative()) {
         return Outcome::Reject;
     }
 

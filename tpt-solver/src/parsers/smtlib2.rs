@@ -788,7 +788,7 @@ impl Script {
         let n = state.ctx.vars.len();
         let mut atoms = Vec::with_capacity(state.atoms.len());
         for (var, mut c) in state.atoms {
-            if int_mode && (c.rhs.den() != 1 || c.coeffs.iter().any(|x| x.den() != 1)) {
+            if int_mode && (!c.rhs.is_integer() || !c.coeffs.iter().all(|x| x.is_integer())) {
                 return Err(SmtError::Unsupported(
                     "non-integer constant or coefficient in an integer problem".into(),
                 ));
@@ -1234,7 +1234,9 @@ fn linear(term: &Term, ctx: &mut LraCtx) -> Result<Linear, SmtError> {
                 return Err(SmtError::BadArity("div and mod expect 2 arguments".into()));
             }
             let divisor = match const_value(&args[1]) {
-                Some(r) if r.den() == 1 && r.num() != 0 => r.num(),
+                Some(r) if r.is_integer() && !r.is_zero() => r
+                    .num()
+                    .ok_or_else(|| SmtError::BadNumber("arithmetic overflow".into()))?,
                 Some(_) => {
                     return Err(SmtError::BadNumber(
                         "div or mod by zero or by a non-integer".into(),
@@ -2437,11 +2439,12 @@ mod tests {
 
     #[test]
     fn sub_vec_overflow_is_a_bad_number_error_not_a_panic() {
-        // `Rational` is `i128`-backed; push its numerator right up against the
-        // boundary so `x - y` (i.e. `x.add(y.neg())`) overflows.
-        let near_max = Rational::new(i128::MAX, 1).unwrap();
-        let neg_one = Rational::new(-1, 1).unwrap();
-        match sub_vec(&[near_max], &[neg_one]) {
+        // `Rational` is 256-bit: push the numerator up to about 3 * 2^254, so
+        // `x - y` (i.e. `x.add(y.neg())`) needs more than 256 bits.
+        let m = Rational::new(i128::MAX, 1).unwrap();
+        let square = m.mul(m).unwrap();
+        let near_limit = square.add(square).unwrap().add(square).unwrap();
+        match sub_vec(&[near_limit], &[near_limit.neg()]) {
             Err(SmtError::BadNumber(_)) => {}
             other => panic!("expected SmtError::BadNumber, got {:?}", other),
         }

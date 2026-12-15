@@ -472,7 +472,7 @@ impl Tableau {
             .basis
             .iter()
             .enumerate()
-            .find(|&(i, &b)| b < self.n_struct && self.rows[i][self.ncols].den() != 1)
+            .find(|&(i, &b)| b < self.n_struct && !self.rows[i][self.ncols].is_integer())
             .map(|(i, _)| i)?;
         let mut mu = Vec::with_capacity(self.n_constraints);
         for i in 0..self.n_constraints {

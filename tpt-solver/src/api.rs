@@ -639,11 +639,7 @@ fn deletion_core(problem: &Problem, fuel: u64) -> Vec<usize> {
 
 /// Renders a value exactly: an integer, or a reduced fraction.
 fn render_value(v: Rational) -> String {
-    if v.den() == 1 {
-        v.num().to_string()
-    } else {
-        format!("{}/{}", v.num(), v.den())
-    }
+    v.to_string()
 }
 
 /// Answers a DPLL(T) problem through the checked pipeline. The proof and the core are

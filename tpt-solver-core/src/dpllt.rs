@@ -237,7 +237,7 @@ pub fn solve(problem: &DptProblem, fuel: u64) -> DptOutcome {
                         for &((index, positive), mu) in &cut.entries {
                             let v = atom_vars[index];
                             let asserted = if positive { v } else { -v };
-                            if mu.den() != 1 {
+                            if !mu.is_integer() {
                                 clause.push(-asserted);
                             }
                             premises.push((asserted, mu));
@@ -359,10 +359,10 @@ fn fractional(values: &[Rational], int_mode: bool) -> Option<(usize, i128)> {
         return None;
     }
     values.iter().enumerate().find_map(|(j, v)| {
-        if v.den() == 1 {
+        if v.is_integer() {
             None
         } else {
-            Some((j, v.num().div_euclid(v.den())))
+            Some((j, v.floor()?.num()?))
         }
     })
 }
@@ -451,7 +451,7 @@ mod tests {
         let p = problem(3, clauses, atoms, 2, true);
         match solve(&p, 1_000_000) {
             DptOutcome::Sat { values, .. } => {
-                assert!(values.iter().all(|v| v.den() == 1));
+                assert!(values.iter().all(|v| v.is_integer()));
             }
             other => panic!("expected a model, got {other:?}"),
         }
@@ -519,8 +519,11 @@ mod gomory_loop_tests {
                 DptOutcome::Sat { values, .. } => {
                     assert!(brute, "SAT on a system with no integer point");
                     let xs = project(&values, 2, true).unwrap();
-                    assert!(values.iter().all(|v| v.den() == 1 && !v.is_negative()));
-                    let (x, y) = (xs[0].num() as i64, xs[1].num() as i64);
+                    assert!(values.iter().all(|v| v.is_integer() && !v.is_negative()));
+                    let (x, y) = (
+                        xs[0].num().unwrap_or_default() as i64,
+                        xs[1].num().unwrap_or_default() as i64,
+                    );
                     assert!(
                         specs.iter().all(|(c, b)| c[0] * x + c[1] * y <= *b),
                         "model {x},{y} violates a constraint"

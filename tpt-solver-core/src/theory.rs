@@ -119,14 +119,14 @@ pub fn negate_real(c: &LinConstraint) -> LinConstraint {
 /// integers. The result is non-strict. Returns `None` for a non-integral constraint
 /// or on overflow.
 pub fn tighten(c: &LinConstraint) -> Option<LinConstraint> {
-    if c.rhs.den() != 1 || c.coeffs.iter().any(|x| x.den() != 1) {
+    if !c.rhs.is_integer() || !c.coeffs.iter().all(|x| x.is_integer()) {
         return None;
     }
-    let mut rhs = c.rhs.num();
+    let mut rhs = c.rhs.num()?;
     if c.strict {
         rhs = rhs.checked_sub(1)?;
     }
-    let mut coeffs: Vec<i128> = c.coeffs.iter().map(|x| x.num()).collect();
+    let mut coeffs: Vec<i128> = c.coeffs.iter().map(|x| x.num()).collect::<Option<_>>()?;
     let g = coeffs.iter().fold(0i128, |acc, &x| gcd(acc, x));
     if g > 1 {
         for x in coeffs.iter_mut() {
@@ -518,8 +518,13 @@ mod gomory_tests {
 
     /// Whether the integer constraint `c` holds at the integer `point`.
     fn holds(c: &LinConstraint, point: &[i128]) -> bool {
-        let lhs: i128 = c.coeffs.iter().zip(point).map(|(a, &p)| a.num() * p).sum();
-        lhs <= c.rhs.num()
+        let lhs: i128 = c
+            .coeffs
+            .iter()
+            .zip(point)
+            .map(|(a, &p)| a.num().unwrap_or_default() * p)
+            .sum();
+        lhs <= c.rhs.num().unwrap_or_default()
     }
 
     /// Whether the rational constraint `c` holds at `values`, exactly.
@@ -575,7 +580,7 @@ mod gomory_tests {
                 continue;
             };
             cuts += 1;
-            assert!(cut.coeffs.iter().all(|c| c.den() == 1) && cut.rhs.den() == 1);
+            assert!(cut.coeffs.iter().all(|c| c.is_integer()) && cut.rhs.is_integer());
             for point in box_points(n, 6) {
                 let satisfies = premises.iter().all(|p| holds(p, &point));
                 if satisfies {
