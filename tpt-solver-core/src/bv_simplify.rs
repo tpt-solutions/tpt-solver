@@ -246,6 +246,8 @@ pub fn simplify_assertion(a: &BvAssertion) -> BvAssertion {
         BvAssertion::Eq(l, r) => BvAssertion::Eq(simplify_term(l), simplify_term(r)),
         BvAssertion::Ult(l, r) => BvAssertion::Ult(simplify_term(l), simplify_term(r)),
         BvAssertion::Slt(l, r) => BvAssertion::Slt(simplify_term(l), simplify_term(r)),
+        BvAssertion::Ule(l, r) => BvAssertion::Ule(simplify_term(l), simplify_term(r)),
+        BvAssertion::Sle(l, r) => BvAssertion::Sle(simplify_term(l), simplify_term(r)),
     }
 }
 
@@ -327,7 +329,11 @@ pub fn vars_consistent(assertions: &[BvAssertion], var_count: u32) -> bool {
     }
     let mut widths: alloc::vec::Vec<Option<u8>> = alloc::vec![None; var_count as usize];
     assertions.iter().all(|a| match a {
-        BvAssertion::Eq(l, r) | BvAssertion::Ult(l, r) | BvAssertion::Slt(l, r) => {
+        BvAssertion::Eq(l, r)
+        | BvAssertion::Ult(l, r)
+        | BvAssertion::Slt(l, r)
+        | BvAssertion::Ule(l, r)
+        | BvAssertion::Sle(l, r) => {
             walk(l, var_count, &mut widths) && walk(r, var_count, &mut widths)
         }
     })

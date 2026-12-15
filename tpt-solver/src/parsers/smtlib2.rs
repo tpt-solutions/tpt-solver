@@ -270,6 +270,8 @@ pub(crate) enum Op {
     BvLShr,
     /// Unsigned less-than.
     BvUlt,
+    BvUle,
+    BvSle,
     /// Signed less-than.
     BvSlt,
     /// Unsigned division.
@@ -354,6 +356,8 @@ fn op_from_str(s: &str) -> Option<Op> {
         "bvshl" => Op::BvShl,
         "bvlshr" => Op::BvLShr,
         "bvult" => Op::BvUlt,
+        "bvule" => Op::BvUle,
+        "bvsle" => Op::BvSle,
         "bvslt" => Op::BvSlt,
         "bvudiv" => Op::BvUdiv,
         "bvurem" => Op::BvUrem,
@@ -453,6 +457,8 @@ fn sexp_to_term(s: &Sexp) -> Result<Term, SmtError> {
                 let swapped = match head.as_str() {
                     "bvugt" => Some(Op::BvUlt),
                     "bvsgt" => Some(Op::BvSlt),
+                    "bvuge" => Some(Op::BvUle),
+                    "bvsge" => Some(Op::BvSle),
                     _ => None,
                 };
                 if let Some(op) = swapped {
@@ -1666,6 +1672,8 @@ impl Encoder {
                 | Op::BvShl
                 | Op::BvLShr
                 | Op::BvUlt
+                | Op::BvUle
+                | Op::BvSle
                 | Op::BvSlt
                 | Op::BvUdiv
                 | Op::BvUrem
@@ -2015,6 +2023,21 @@ fn collect_bv_assertions(
             let a = BvAssertion::ult(l, r).ok_or_else(|| {
                 SmtError::Unsupported("bit-vector comparison width mismatch".into())
             })?;
+            out.push(a);
+            Ok(())
+        }
+        Term::App(op @ (Op::BvUle | Op::BvSle), args) => {
+            if args.len() != 2 {
+                return Err(SmtError::BadArity("bvule/bvsle expect 2 arguments".into()));
+            }
+            let l = bv_term(&args[0], ctx)?;
+            let r = bv_term(&args[1], ctx)?;
+            let a = if *op == Op::BvUle {
+                BvAssertion::ule(l, r)
+            } else {
+                BvAssertion::sle(l, r)
+            }
+            .ok_or_else(|| SmtError::Unsupported("bit-vector comparison width mismatch".into()))?;
             out.push(a);
             Ok(())
         }

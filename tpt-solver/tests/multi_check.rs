@@ -42,3 +42,21 @@ fn a_single_query_gives_one_report() {
     let src = "(set-logic QF_LIA)(declare-fun x () Int)(assert (> x 3))(check-sat)";
     assert_eq!(claims(src), vec![(SolveResult::Sat, true)]);
 }
+
+#[test]
+fn bit_vector_less_or_equal_queries_are_answered() {
+    // a <= 16 and a >= 32 (unsigned): UNSAT. a <= 16 alone: SAT.
+    let src = "(set-logic QF_BV)(declare-fun a () (_ BitVec 8))\
+               (assert (bvule a #x10))(check-sat)(assert (bvuge a #x20))(check-sat)";
+    assert_eq!(
+        claims(src),
+        vec![(SolveResult::Sat, true), (SolveResult::Unsat, true)]
+    );
+    // Signed: a <=s -1 is SAT, and adding a >=s 0 makes it UNSAT.
+    let signed = "(set-logic QF_BV)(declare-fun a () (_ BitVec 8))\
+                  (assert (bvsle a #xff))(check-sat)(assert (bvsge a #x00))(check-sat)";
+    assert_eq!(
+        claims(signed),
+        vec![(SolveResult::Sat, true), (SolveResult::Unsat, true)]
+    );
+}

@@ -232,7 +232,9 @@ fn formula_holds(f: &BvFormula, values: &[u128]) -> bool {
         BvFormula::Atom(BvAssertion::Ult(l, r)) => {
             eval_bv(l, values).expect("defined") < eval_bv(r, values).expect("defined")
         }
-        BvFormula::Atom(BvAssertion::Slt(..)) => unreachable!("not generated"),
+        BvFormula::Atom(BvAssertion::Slt(..) | BvAssertion::Ule(..) | BvAssertion::Sle(..)) => {
+            unreachable!("not generated")
+        }
         BvFormula::Not(g) => !formula_holds(g, values),
         BvFormula::And(gs) => gs.iter().all(|g| formula_holds(g, values)),
         BvFormula::Or(gs) => gs.iter().any(|g| formula_holds(g, values)),

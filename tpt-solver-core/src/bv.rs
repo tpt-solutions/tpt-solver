@@ -330,9 +330,31 @@ pub enum BvAssertion {
     Ult(BvTerm, BvTerm),
     /// `lhs < rhs` (two's-complement signed).
     Slt(BvTerm, BvTerm),
+    /// `lhs <= rhs` (unsigned). Encoded as the negation of `rhs < lhs`.
+    Ule(BvTerm, BvTerm),
+    /// `lhs <= rhs` (two's-complement signed). Encoded as the negation of `rhs < lhs`.
+    Sle(BvTerm, BvTerm),
 }
 
 impl BvAssertion {
+    /// Build an unsigned `<=` assertion; `None` on a width mismatch.
+    pub fn ule(lhs: BvTerm, rhs: BvTerm) -> Option<BvAssertion> {
+        if lhs.width() == rhs.width() {
+            Some(BvAssertion::Ule(lhs, rhs))
+        } else {
+            None
+        }
+    }
+
+    /// Build a signed `<=` assertion; `None` on a width mismatch.
+    pub fn sle(lhs: BvTerm, rhs: BvTerm) -> Option<BvAssertion> {
+        if lhs.width() == rhs.width() {
+            Some(BvAssertion::Sle(lhs, rhs))
+        } else {
+            None
+        }
+    }
+
     /// Build an equality assertion; `None` on a width mismatch.
     pub fn eq(lhs: BvTerm, rhs: BvTerm) -> Option<BvAssertion> {
         if lhs.width() == rhs.width() {
@@ -474,6 +496,11 @@ fn assertion_holds(a: &BvAssertion, values: &[u128]) -> Option<bool> {
         BvAssertion::Slt(l, r) => {
             let w = l.width();
             Some(signed_value(eval_bv(l, values)?, w) < signed_value(eval_bv(r, values)?, w))
+        }
+        BvAssertion::Ule(l, r) => Some(eval_bv(l, values)? <= eval_bv(r, values)?),
+        BvAssertion::Sle(l, r) => {
+            let w = l.width();
+            Some(signed_value(eval_bv(l, values)?, w) <= signed_value(eval_bv(r, values)?, w))
         }
     }
 }
@@ -943,6 +970,22 @@ impl Blaster {
                 }
                 self.ult_lit(&Self::sign_flipped(&lb), &Self::sign_flipped(&rb))
             }
+            BvFormula::Atom(BvAssertion::Ule(l, r)) => {
+                let lb = self.term(l, var_bits)?;
+                let rb = self.term(r, var_bits)?;
+                if lb.len() != rb.len() {
+                    return None;
+                }
+                -self.ult_lit(&rb, &lb)
+            }
+            BvFormula::Atom(BvAssertion::Sle(l, r)) => {
+                let lb = self.term(l, var_bits)?;
+                let rb = self.term(r, var_bits)?;
+                if lb.len() != rb.len() {
+                    return None;
+                }
+                -self.ult_lit(&Self::sign_flipped(&rb), &Self::sign_flipped(&lb))
+            }
             BvFormula::Not(inner) => -self.formula_lit(inner, var_bits)?,
             BvFormula::And(parts) => {
                 let mut acc = self.true_lit();
@@ -1099,7 +1142,11 @@ pub fn blast_bv_unsimplified(var_count: u32, assertions: &[BvAssertion]) -> Opti
     let mut var_bits: Vec<Vec<i32>> = vec![Vec::new(); var_count as usize];
     for a in assertions {
         let (lb, rb) = match a {
-            BvAssertion::Eq(l, r) | BvAssertion::Ult(l, r) | BvAssertion::Slt(l, r) => {
+            BvAssertion::Eq(l, r)
+            | BvAssertion::Ult(l, r)
+            | BvAssertion::Slt(l, r)
+            | BvAssertion::Ule(l, r)
+            | BvAssertion::Sle(l, r) => {
                 let lb = blaster.term(l, &mut var_bits)?;
                 let rb = blaster.term(r, &mut var_bits)?;
                 if lb.len() != rb.len() {
@@ -1113,6 +1160,15 @@ pub fn blast_bv_unsimplified(var_count: u32, assertions: &[BvAssertion]) -> Opti
             BvAssertion::Ult(..) => blaster.blast_ult(&lb, &rb),
             BvAssertion::Slt(..) => {
                 blaster.blast_ult(&Blaster::sign_flipped(&lb), &Blaster::sign_flipped(&rb));
+            }
+            BvAssertion::Ule(..) => {
+                // lb <= rb is the negation of rb < lb.
+                let lit = blaster.ult_lit(&rb, &lb);
+                blaster.clauses.push(vec![-lit]);
+            }
+            BvAssertion::Sle(..) => {
+                let lit = blaster.ult_lit(&Blaster::sign_flipped(&rb), &Blaster::sign_flipped(&lb));
+                blaster.clauses.push(vec![-lit]);
             }
         }
     }
@@ -1212,13 +1268,8 @@ pub fn solve_bv_formulas_cancellable(
     cancel: &Cancel,
 ) -> Option<BvOutcome> {
     let blasted = blast_formulas(var_count, formulas)?;
-    let ans = crate::sat::solve_cnf_worker(
-        blasted.var_count,
-        &blasted.clauses,
-        fuel,
-        0,
-        cancel.clone(),
-    );
+    let ans =
+        crate::sat::solve_cnf_worker(blasted.var_count, &blasted.clauses, fuel, 0, cancel.clone());
     match ans.result {
         SolveResult::Sat => {
             let values = model_values(var_count, &blasted.var_bits, &ans.model?)?;

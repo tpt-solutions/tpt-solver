@@ -601,7 +601,9 @@ fn add_term(eg: &mut EGraph, term: &Term) -> Result<Id, SmtError> {
             | Op::BvShl
             | Op::BvLShr
             | Op::BvUlt
+            | Op::BvUle
             | Op::BvSlt
+            | Op::BvSle
             | Op::BvUdiv
             | Op::BvUrem
             | Op::BvSdiv

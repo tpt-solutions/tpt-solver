@@ -588,6 +588,8 @@ fn bv_assertion_to_smt2(a: &BvAssertion) -> String {
         BvAssertion::Eq(l, r) => (l, r, "="),
         BvAssertion::Ult(l, r) => (l, r, "bvult"),
         BvAssertion::Slt(l, r) => (l, r, "bvslt"),
+        BvAssertion::Ule(l, r) => (l, r, "bvule"),
+        BvAssertion::Sle(l, r) => (l, r, "bvsle"),
     };
     format!(
         "(assert ({} {} {}))\n",
