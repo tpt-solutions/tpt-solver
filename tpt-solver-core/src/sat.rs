@@ -77,7 +77,14 @@ pub struct CdclSolver {
     heap_pos: Vec<usize>,
     polarity: Vec<bool>,
     conflicts: u32,
-    restart_limit: u32,
+    /// Conflicts seen when the last restart happened.
+    conflicts_at_restart: u32,
+    /// Index of the next restart in the Luby sequence.
+    restart_index: u32,
+    /// Conflicts allowed between restarts: `restart_unit * luby(restart_index)`.
+    restart_budget: u32,
+    /// The base unit of the Luby sequence.
+    restart_unit: u32,
     fuel: Fuel,
     cancel: Cancel,
     proof: Vec<Vec<i32>>,
@@ -105,6 +112,30 @@ fn seeded_polarity(seed: u64, v: u32) -> bool {
     (mixed >> 63) == 1
 }
 
+/// The base unit of the restart sequence, scaled to the problem size.
+fn restart_unit_for(n_vars: u32) -> u32 {
+    core::cmp::max(100, n_vars)
+}
+
+/// The Luby sequence `1, 1, 2, 1, 1, 2, 4, ...` (0-based index), as in MiniSat.
+/// Restarts after `unit * luby(i)` conflicts, which keeps a bounded worst case
+/// over all restart intervals without tuning.
+fn luby(index: u64) -> u64 {
+    let mut size: u64 = 1;
+    let mut seq: u32 = 0;
+    while size < index.saturating_add(1) {
+        seq += 1;
+        size = 2 * size + 1;
+    }
+    let mut x = index;
+    while size - 1 != x {
+        size = (size - 1) >> 1;
+        seq -= 1;
+        x %= size;
+    }
+    1u64 << seq
+}
+
 impl CdclSolver {
     fn new(n_vars: u32, fuel: Fuel, seed: u64, cancel: Cancel) -> CdclSolver {
         let n = n_vars as usize;
@@ -124,7 +155,10 @@ impl CdclSolver {
             heap_pos: (0..n).collect(),
             polarity: (0..n_vars).map(|v| seeded_polarity(seed, v)).collect(),
             conflicts: 0,
-            restart_limit: core::cmp::max(100, n_vars),
+            conflicts_at_restart: 0,
+            restart_index: 0,
+            restart_budget: restart_unit_for(n_vars),
+            restart_unit: restart_unit_for(n_vars),
             fuel,
             cancel,
             proof: Vec::new(),
@@ -676,7 +710,10 @@ impl CdclSolver {
     /// Returns `false` when the prune reveals a level-0 falsified clause.
     fn restart(&mut self) -> bool {
         self.cancel_until(0);
-        self.restart_limit = ((self.restart_limit as f64) * 1.5) as u32 + 1;
+        self.conflicts_at_restart = self.conflicts;
+        self.restart_index = self.restart_index.saturating_add(1);
+        let factor = luby(u64::from(self.restart_index)) as u32;
+        self.restart_budget = self.restart_unit.saturating_mul(factor);
         let mut i = 0;
         while i < self.activity.len() {
             self.activity[i] *= 0.95;
@@ -727,7 +764,8 @@ impl CdclSolver {
                     if self.unassigned == 0 {
                         return SolveResult::Sat;
                     }
-                    if self.conflicts >= self.restart_limit && !self.restart() {
+                    let since_restart = self.conflicts - self.conflicts_at_restart;
+                    if since_restart >= self.restart_budget && !self.restart() {
                         self.proof.push(Vec::new());
                         return SolveResult::Unsat;
                     }
@@ -1136,5 +1174,16 @@ mod tests {
             }
             proptest::prop_assert_eq!(got, expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod luby_tests {
+    use super::luby;
+
+    #[test]
+    fn luby_sequence_matches_the_definition() {
+        let got: Vec<u64> = (0..15).map(luby).collect();
+        assert_eq!(got, vec![1, 1, 2, 1, 1, 2, 4, 1, 1, 2, 1, 1, 2, 4, 8]);
     }
 }
